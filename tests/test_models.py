@@ -80,6 +80,55 @@ async def test_ollama_tool_roundtrip_uses_local_endpoint_without_thinking():
     assert result.output == "完成" and calls == [["住宿限额"]] and len(requests) == 2
 
 
+def test_vllm_config_reads_key_and_endpoint(monkeypatch):
+    for name in ["MODEL_PROVIDER", "VLLM_API_KEY", "VLLM_MODEL", "VLLM_BASE_URL"]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("backend.config.dotenv_values", lambda *args, **kwargs: {
+        "MODEL_PROVIDER": "vllm", "DEEPSEEK_API_KEY": "deepseek-test"})
+    settings = Settings.load()
+    assert settings.api_key == "" and not settings.model_ready
+    assert settings.conversation_model == "vllm:qwen"
+    assert settings.vllm_base_url == "http://10.8.58.66:8000/v1"
+    monkeypatch.setenv("VLLM_API_KEY", "vllm-test")
+    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:8000/v1")
+    settings = Settings.load()
+    assert settings.api_key == "vllm-test" and settings.model_ready
+    assert settings.vllm_base_url == "http://127.0.0.1:8000/v1"
+
+
+async def test_vllm_tool_roundtrip_sends_bearer_and_disables_thinking():
+    settings = Settings(provider="vllm", model="qwen", api_key="vllm-key")
+    requests, calls = [], []
+
+    async def search(query, document_id, node_id, sent_cards):
+        calls.append(query)
+        return {"items": [], "rule_cards": [], "queries": query}
+
+    def handler(request):
+        assert request.url.host == "10.8.58.66" and request.url.port == 8000
+        assert request.url.path == "/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer vllm-key"
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["model"] == "qwen"
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+        assert "reasoning_effort" not in body and "thinking" not in body and "store" not in body
+        assert all(t["function"].get("strict", False) is False for t in body["tools"])
+        message = {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {
+            "name": "search_documents", "arguments": json.dumps({"queries": ["住宿限额"]})}}]} if len(requests) == 1 else {
+            "role": "assistant", "content": "完成", "reasoning": None}
+        return httpx2.Response(200, json={
+            "id": f"chat_{len(requests)}", "object": "chat.completion", "created": 1, "model": settings.model,
+            "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if len(requests) == 1 else "stop"}]})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        model = create_model(settings, http_client=client)
+        agent = create_agent(settings, "user", SimpleNamespace(knowledge=SimpleNamespace(search_bundle=search)), model=model)
+        result = await agent.run("检查工具流转")
+    assert result.output == "完成" and calls == [["住宿限额"]] and len(requests) == 2
+    assert model_settings(settings, "user")["timeout"] >= 120
+
+
 @pytest.mark.parametrize("api", ["responses", "chat_completions"])
 @pytest.mark.parametrize("tool_name", ["search_documents", "ask_question"])
 async def test_openai_tool_roundtrip_has_no_deepseek_parameters(api, tool_name):

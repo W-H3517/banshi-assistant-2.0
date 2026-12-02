@@ -15,10 +15,11 @@ class Settings:
     model: str = "deepseek-flash"
     log_mode: Literal["simple", "detailed"] = "simple"
     model_cache_dir: Path = ROOT / "data/models"
-    provider: Literal["deepseek", "openai", "ollama"] = "deepseek"
+    provider: Literal["deepseek", "openai", "ollama", "vllm"] = "deepseek"
     openai_api: Literal["responses", "chat_completions"] = "responses"
     reasoning_effort: str | None = None
     ollama_base_url: str = "http://localhost:11434/v1"
+    vllm_base_url: str = "http://10.8.58.66:8000/v1"
 
     @property
     def conversation_model(self):
@@ -26,11 +27,13 @@ class Settings:
             return self.model
         if self.provider == "ollama":
             return f"ollama:{self.model}"
+        if self.provider == "vllm":
+            return f"vllm:{self.model}"
         return f"openai:{self.openai_api}:{self.model}"
 
     @property
     def model_ready(self):
-        """本机 Ollama 不需要密钥；云端供应商须已配置密钥。"""
+        """本机 Ollama 不需要密钥；云端供应商和院内 vLLM 须已配置密钥。"""
         return self.provider == "ollama" or bool(self.api_key)
 
     @classmethod
@@ -43,11 +46,14 @@ class Settings:
             return os.getenv(name, values.get(name) or default).strip()
 
         provider = value("MODEL_PROVIDER", "deepseek")
-        if provider not in ("deepseek", "openai", "ollama"):
-            raise ValueError("MODEL_PROVIDER 必须为 deepseek、openai 或 ollama")
+        if provider not in ("deepseek", "openai", "ollama", "vllm"):
+            raise ValueError("MODEL_PROVIDER 必须为 deepseek、openai、ollama 或 vllm")
         if provider == "ollama":
             return cls(model=value("OLLAMA_MODEL", "qwen3.5:9b-q8_0"), provider=provider, log_mode=log_mode,
                        ollama_base_url=value("OLLAMA_BASE_URL", "http://localhost:11434/v1"))
+        if provider == "vllm":
+            return cls(api_key=value("VLLM_API_KEY"), model=value("VLLM_MODEL", "qwen"), provider=provider,
+                       log_mode=log_mode, vllm_base_url=value("VLLM_BASE_URL", "http://10.8.58.66:8000/v1"))
         model = value("OPENAI_MODEL") if provider == "openai" else value("DEEPSEEK_MODEL", "deepseek-flash")
         if not model:
             raise ValueError("请设置OPENAI_MODEL为本次要测试且账号可用的模型")

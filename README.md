@@ -26,9 +26,11 @@ DEEPSEEK_MODEL=deepseek-flash
 #   可选 OPENAI_API=responses|chat_completions、OPENAI_REASONING_EFFORT=low 等
 # 或本机 Ollama（无需密钥，需先启动 Ollama 并下载模型）：
 #   MODEL_PROVIDER=ollama、OLLAMA_MODEL=qwen3.5:9b-q8_0、OLLAMA_BASE_URL=http://localhost:11434/v1
+# 或院内 GPU 服务器上的 vLLM（需连接 iNode VPN）：
+#   MODEL_PROVIDER=vllm、VLLM_API_KEY、VLLM_MODEL=qwen、VLLM_BASE_URL=http://10.8.58.66:8000/v1
 ```
 
-缺少密钥或 Ollama 未启动时，登录和知识库照常可用，只有聊天会提示未配置或调用失败。
+缺少密钥、Ollama 未启动或未连 VPN 时，登录和知识库照常可用，只有聊天会提示未配置或调用失败。
 
 ## 启动
 
