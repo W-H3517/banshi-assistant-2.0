@@ -61,7 +61,7 @@ def test_same_content_in_two_files_is_one_hit_and_rule_cards_are_sent_once(tmp_p
         assert len(same) == 1 and {same[0]["id"], same[0]["also_in"][0]["id"]} == {one, two}
         other = same[0]["also_in"][0]
         assert other["citation"] == f"/api/documents/{other['id']}#page=1" and other["node_id"]
-        # 让出的名额留给其他内容。
+        # 重复内容并入 also_in，不在命中里重复出现。
         assert len({h["node_id"] for h in hits}) == len(hits)
 
         sent = set()
@@ -168,3 +168,23 @@ def test_two_malformed_calls_recover_and_narration_moves_into_process(tmp_path):
         assert saved["transcript"][-1]["sources"]
         for transport in clients:
             client.portal.call(transport.aclose)
+
+
+async def test_duplicates_across_queries_keep_their_slots():
+    def hits(query):
+        # 两个查询的前两名内容相同；去重后不再用后面的候选补足。
+        return [{"id": query, "title": query, "node_id": f"{query}:{rank}", "pages": [1],
+                 "citation": f"/api/documents/{query}#page=1",
+                 "source": {"chapter": "", "article": ""}, "article_id": None,
+                 "kind": "paragraph", "excerpt_complete": True, "boundary_status": "confirmed",
+                 "warnings": [], "also_in": [],
+                 "content": f"共同第{rank}段" if rank < 2 else f"{query}第{rank}段"}
+                for rank in range(6)]
+
+    kb = Search()
+    kb.search = AsyncMock(side_effect=lambda query, *_: hits(query))
+    kb.search_experiences = AsyncMock(return_value=[])
+    kb.rule_cards = AsyncMock(return_value=[])
+    batch = await kb.search_bundle(["住宿", "订票"])
+    assert [item["node_id"] for item in batch["items"]] == [
+        "住宿:0", "住宿:1", "住宿:2", "订票:2", "住宿:3", "订票:3", "住宿:4", "订票:4"]

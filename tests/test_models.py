@@ -56,7 +56,7 @@ async def test_ollama_tool_roundtrip_uses_local_endpoint_without_thinking():
 
     async def search(query, document_id, node_id, sent_cards):
         calls.append(query)
-        return {"items": [], "rule_cards": [], "queries": query}
+        return {"items": [], "experiences": [], "rule_cards": [], "queries": query}
 
     def handler(request):
         assert request.url.host == "localhost" and request.url.port == 11434
@@ -121,7 +121,7 @@ async def test_vllm_tool_roundtrip_sends_bearer_and_disables_thinking():
 
     async def search(query, document_id, node_id, sent_cards):
         calls.append(query)
-        return {"items": [], "rule_cards": [], "queries": query}
+        return {"items": [], "experiences": [], "rule_cards": [], "queries": query}
 
     def handler(request):
         assert request.url.host == "10.8.58.66" and request.url.port == 8000
@@ -158,7 +158,7 @@ async def test_openai_tool_roundtrip_has_no_deepseek_parameters(api, tool_name):
 
     async def search(query, document_id, node_id, sent_cards):
         calls.append(query)
-        return {"items": [], "rule_cards": [], "queries": query}
+        return {"items": [], "experiences": [], "rule_cards": [], "queries": query}
 
     def handler(request):
         assert request.url.host == "api.openai.com"

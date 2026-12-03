@@ -394,7 +394,7 @@ async def test_search_question_resume_search_remain_reserved(chat):
         assert (await current(chat)).transcript[-1]["text"] == "完成"
 
 
-async def test_search_fragments_reused_only_within_current_turn(chat):
+async def test_search_fragments_reused_across_turns_while_in_context(chat):
     async def search(queries, *_):
         assert queries != ["并查"]
         await asyncio.sleep(0)
@@ -433,8 +433,10 @@ async def test_search_fragments_reused_only_within_current_turn(chat):
             assert fixed["citation"] == "/api/documents/doc#page=1"
             assert other["content"] == "续段" and "reused" not in other
         else:
+            # 前一轮未压缩，正文仍在上下文中，新一轮也不重发。
             assert requests == 6
-            assert fixed["content"] == "固定片段" and other["content"] == "首段"
+            assert fixed["reused"] is True and other["reused"] is True
+            assert "content" not in fixed and "content" not in other
         return sse({"role": "assistant", "content": "完成"})
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
@@ -450,3 +452,49 @@ async def test_search_fragments_reused_only_within_current_turn(chat):
             assert saved.status == status
             assert saved.transcript[-1]["sources"][0]["nodes"] == ["node:1", "node:2"]
         assert requests == 6
+
+
+async def test_over_budget_history_is_compacted_only_in_requests(chat, monkeypatch):
+    monkeypatch.setattr("backend.context.HISTORY_TOKEN_BUDGET", 0)
+
+    async def search(queries, document_id, node_id, sent):
+        fresh = "doc" not in sent
+        sent.add("doc")
+        return {"items": [{"id": "doc", "node_id": "node:1", "pages": [1],
+                           "citation": "/api/documents/doc#page=1", "content": "固定片段"}],
+                "documents": {"doc": "制度"}, "experiences": [],
+                "rule_cards": [{"id": "doc", "rules": []}] if fresh else []}
+
+    chat.db.knowledge = SimpleNamespace(search_bundle=search)
+    requests = []
+
+    def handler(request):
+        messages = json.loads(request.content)["messages"]
+        requests.append(messages)
+        if len(requests) in (1, 3):
+            return tool("search_documents", {"queries": ["初查"]}, f"search{len(requests)}")
+        result = json.loads(messages[-1]["content"])
+        # 前一轮压缩后，相同片段重新带正文，规则卡重新附带。
+        assert result["items"][0]["content"] == "固定片段" and "reused" not in result["items"][0]
+        assert result["rule_cards"]
+        return sse({"role": "assistant", "content": f"第{len(requests) // 2}轮回答"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        model = OpenAIChatModel(chat.settings.model, provider=DeepSeekProvider(
+            api_key="test-key", http_client=client))
+        chat.service.agent_factory = lambda settings, user_id, db: create_agent(
+            settings, user_id, db, model=model)
+        for prompt in ("第一问", "第二问"):
+            stream = await chat.service.start(chat.user, chat.conversation.id, prompt, {})
+            await wait(drain(stream))
+    assert len(requests) == 4
+    # 第二轮请求里，上一轮的工具过程换成出处列表，当前轮保留原样。
+    roles = [message["role"] for message in requests[2]]
+    assert roles[-3:] == ["user", "assistant", "user"] and "tool" not in roles
+    listing = requests[2][-2]["content"]
+    assert "系统压缩的检索记录" in listing and "node_id=node:1" in listing
+    assert "第1轮回答" in listing and "固定片段" not in listing
+    # 数据库保留原始历史。
+    saved = await current(chat)
+    kinds = [part["part_kind"] for message in saved.history for part in message["parts"]]
+    assert kinds.count("tool-return") == 2

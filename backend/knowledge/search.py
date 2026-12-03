@@ -154,13 +154,14 @@ class Search:
             if row.node_id in groups:
                 groups[row.node_id].append(row)
                 continue
-            if row.node_id in repeats:
+            # 名额按候选位置计：内容相同的阅读单元（如两份文件收录同一张表）并入先命中的一条，
+            # 也占一个位置，去重后不再用后面的候选补足。
+            if row.node_id in repeats or len(groups) + len(repeats) >= MAX_RESULTS:
                 continue
-            # 内容相同的阅读单元（如两份文件收录同一张表）并入先命中的一条，只占一个名额。
             owner = owners.get(mark := fingerprint(row.content))
             if owner:
                 repeats[row.node_id] = (owner, row)
-            elif len(groups) < MAX_RESULTS:
+            else:
                 groups[row.node_id] = [row]
                 owners[mark] = row.node_id
         # 只为最终命中读取片段明细和所属文档的结构。
@@ -260,18 +261,20 @@ class Search:
             raise ValueError("查询不能重复")
         groups = [await self.search(q, document_id, node_id) for q in queries]
         selected, marks = {}, {}
-        # 限制送给模型的条目总数。重复命中让出的名额仍可用来补充其他证据。
+        # 限制送给模型的条目总数；按取到的候选位置计数，重复命中也占位置，去重后不再补位。
         limit = MAX_RESULTS if len(queries) == 1 else BATCH_RESULTS_PER_QUERY * len(queries)
+        picked = 0
         # 轮流取每个查询的候选，避免一个子问题挤掉其他子问题；内容相同的只保留先取到的一条。
         for rank in range(MAX_RESULTS):
             for hits in groups:
-                if rank < len(hits):
+                if rank < len(hits) and picked < limit:
+                    picked += 1
                     hit = hits[rank]
                     if marks.setdefault(fingerprint(hit["content"]), hit["node_id"]) == hit["node_id"]:
                         if hit["node_id"] in selected and hit.get("table_rows"):
                             merge_table_rows(selected[hit["node_id"]], hit)
                         selected.setdefault(hit["node_id"], dict(hit))
-        hits = list(selected.values())[:limit]
+        hits = list(selected.values())
         for item in hits:
             item["matched_queries"] = [i for i, hits in enumerate(groups)
                                         if any(h["node_id"] == item["node_id"] for h in hits)]

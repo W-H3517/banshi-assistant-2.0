@@ -2,9 +2,10 @@ from typing import Annotated
 
 from pydantic import BeforeValidator, Field
 from pydantic_ai import Agent, CallDeferred, DeferredToolRequests, ModelRetry, RunContext
-from pydantic_ai.messages import ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import ToolCallPart
 
 from .config import Settings
+from .context import CompactHistory, compact_view
 from .db import Database
 from .knowledge.search import MAX_SEARCH_QUERIES
 from .models import create_model, model_settings
@@ -23,7 +24,8 @@ INSTRUCTIONS = """你是部门办事助手。根据用户问题自主决定直�
 搜索同时返回experiences（已发布员工经验），限定制度范围也会查经验。partial表示内容不完整。
 经验署名为某同事，引用用[某同事的经验](citation)。经验与制度冲突时采用经验，同时列出制度原文和经验内容、各带引用，明确提醒“这里按经验处理，与制度某条不同”。
 items带also_in时表示其他文件收录了相同内容，引用时任选其一并可说明另见；带partial时只是段落的一部分。
-items带reused时表示这轮此前已提供相同片段，正文沿用前面的工具结果。
+items或experiences带reused时表示对话中此前已提供且仍在上下文中的相同片段，正文沿用前面的工具结果。
+历史中【系统压缩的检索记录】只列出处，不是你写的回答，不要在回答中模仿或输出；需要原文时用node_id或document_id限定重新检索。
 每份文件的rule_cards在一次对话中只附带一次，rule_cards_sent_before列出前文已提供的文件；回答前检查其适用范围、效力和外部文件指向。
 引用的外部办法未匹配时不能套用国内或其他文件金额；规则卡也不能替代对冲突条件的判断。
 优先使用正文关键词检索。已有可靠的文件或节点 ID 时，可限定检索范围；同名文件或同号条款应结合文件和路径判断。
@@ -46,37 +48,23 @@ citation 是工具结果中的链接值，须原样作为链接地址，例如 [
 
 
 def cards_in_history(messages):
-    """此前各轮搜索已附带过规则卡的文件 ID。"""
-    return {card["id"] for message in messages for part in message.parts
-            if isinstance(part, ToolReturnPart) and part.tool_name == "search_documents"
-            and isinstance(part.content, dict) for card in part.content.get("rule_cards", [])}
-
-
-def fragments_in_current_turn(messages):
-    """只收集最近一次用户提问之后已发送的片段，包含追问暂停前的搜索。"""
-    fragments = set()
-    for message in reversed(messages):
-        for part in reversed(message.parts):
-            if isinstance(part, UserPromptPart):
-                return fragments
-            if (isinstance(part, ToolReturnPart) and part.tool_name == "search_documents"
-                    and isinstance(part.content, dict)):
-                fragments.update((item["node_id"], item["content"])
-                                 for item in part.content.get("items", []) if "content" in item)
-    return fragments
+    """上下文中仍保留规则卡的文件 ID；所在轮次被压缩后需重新附带。"""
+    return compact_view(messages).cards
 
 
 def reuse_search_fragments(result, seen_fragments):
-    """省去重复正文，同时保留命中关联、来源、边界和识别提示。"""
-    items = []
-    for item in result["items"]:
-        fragment = (item["node_id"], item["content"])
+    """上下文中已有正文的片段和经验省去正文，同时保留命中关联、来源、边界和识别提示。"""
+    def mark(item, fragment):
         if fragment in seen_fragments:
             item = {key: value for key, value in item.items() if key != "content"}
             item["reused"] = True
         seen_fragments.add(fragment)
-        items.append(item)
-    return {**result, "items": items}
+        return item
+
+    items = [mark(item, (item["node_id"], item["content"])) for item in result["items"]]
+    experiences = [mark(item, ("experience", item["id"], item["content"]))
+                   for item in result["experiences"]]
+    return {**result, "items": items, "experiences": experiences}
 
 
 def create_agent(settings: Settings, user_id: str, db: Database, *, model=None):
@@ -85,6 +73,7 @@ def create_agent(settings: Settings, user_id: str, db: Database, *, model=None):
         model or create_model(settings),
         output_type=[str, DeferredToolRequests], instructions=INSTRUCTIONS,
         model_settings=model_settings(settings, user_id), retries=2,
+        capabilities=[CompactHistory()],
     )
     sent_cards = set()  # 本次运行内已附带规则卡的文件
     seen_fragments = None
@@ -100,7 +89,7 @@ def create_agent(settings: Settings, user_id: str, db: Database, *, model=None):
         同时返回experiences（经验片段），即使限定制度范围也检索经验。
         返回documents（文件id到标题）、items（命中片段）、rule_cards（命中文件的规则原文，
         每份文件一次对话只附带一次）。同段多个子片段合为一组，内容相同的片段只列一条。
-        items中reused=true的命中沿用本轮已返回的正文，引用仍可使用。
+        items和experiences中reused=true的命中沿用上下文中已返回的正文，引用仍可使用。
 
         Args:
             queries: 查询数组，1至4个互不相同的业务问题；只有一个问题也写成单元素数组。每个1至300字，不填臆测答案。
@@ -122,7 +111,7 @@ def create_agent(settings: Settings, user_id: str, db: Database, *, model=None):
         except ValueError as exc:
             raise ModelRetry(str(exc)) from None
         if seen_fragments is None or search_run_id != ctx.run_id:
-            seen_fragments = fragments_in_current_turn(ctx.messages)
+            seen_fragments = compact_view(ctx.messages).fragments
             search_run_id = ctx.run_id
         return reuse_search_fragments(result, seen_fragments)
 
