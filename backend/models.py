@@ -1,5 +1,9 @@
 """模型协议适配；业务工具与提示词在不同供应商之间共用。"""
 
+import ssl
+from functools import cache
+
+import httpx2
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.profiles import InlineDefsJsonSchemaTransformer
 from pydantic_ai.profiles.openai import OpenAIModelProfile
@@ -14,6 +18,22 @@ VLLM_QWEN_PROFILE = OpenAIModelProfile(
     openai_chat_thinking_field="reasoning", openai_supports_strict_tool_definition=False,
 )
 
+# 读取放宽到 180 秒：单次输入可达 1.4～1.9 万 token，首字要数秒；连接仍须 10 秒内建立。
+VLLM_TIMEOUT = httpx2.Timeout(180, connect=10)
+# 只在连接阶段失败（未发出请求）时重试，不重复已发出的长请求。
+VLLM_CONNECT_RETRIES = 2
+
+
+@cache
+def vllm_http_client(ca_cert):
+    """进程内共用的 vLLM 客户端：只为这一个客户端信任院内 CA，不改全局证书设置。
+
+    ca_cert 为空时用系统默认信任库。空闲连接沿用 httpx 默认 5 秒保持，短于服务端的 75 秒。
+    """
+    verify = ssl.create_default_context(cafile=ca_cert) if ca_cert else True
+    transport = httpx2.AsyncHTTPTransport(verify=verify, retries=VLLM_CONNECT_RETRIES)
+    return httpx2.AsyncClient(transport=transport, timeout=VLLM_TIMEOUT)
+
 
 def create_model(settings, *, http_client=None):
     if settings.provider == "deepseek":
@@ -24,8 +44,9 @@ def create_model(settings, *, http_client=None):
         provider = OllamaProvider(base_url=settings.ollama_base_url, http_client=http_client)
         return OpenAIChatModel(settings.model, provider=provider)
     if settings.provider == "vllm":
-        # vLLM 的 OpenAI 兼容接口，每个请求带 Bearer 密钥。
-        provider = OpenAIProvider(base_url=settings.vllm_base_url, api_key=settings.api_key, http_client=http_client)
+        # vLLM 的 OpenAI 兼容接口（HTTPS，院内 CA 签发），每个请求带 Bearer 密钥。
+        client = http_client or vllm_http_client(settings.vllm_ca_cert)
+        provider = OpenAIProvider(base_url=settings.vllm_base_url, api_key=settings.api_key, http_client=client)
         return OpenAIChatModel(settings.model, provider=provider, profile=VLLM_QWEN_PROFILE)
     provider = OpenAIProvider(api_key=settings.api_key, base_url="https://api.openai.com/v1", http_client=http_client)
     model_type = OpenAIResponsesModel if settings.openai_api == "responses" else OpenAIChatModel
@@ -40,10 +61,10 @@ def model_settings(settings, user_id):
         # Ollama 兼容接口用 reasoning_effort=none 关闭思考（think 字段在该接口不生效）。
         return {**common, "openai_reasoning_effort": "none"}
     if settings.provider == "vllm":
-        # 单次输入可达 1.4～1.9 万 token，首字要数秒，超时放宽。
-        # 思考用 chat_template_kwargs 控制；服务端默认已关，这里明确关闭，不发 reasoning_effort。
-        return {**common, "timeout": 180,
-                "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
+        # 超时由 vllm_http_client 的 VLLM_TIMEOUT 分阶段设定，这里不再用单一数值覆盖。
+        # 思考用 chat_template_kwargs 控制，不发 vLLM 不认的 reasoning_effort；服务端默认关闭。
+        return {"max_retries": 0, "extra_body": {
+            "chat_template_kwargs": {"enable_thinking": settings.vllm_enable_thinking}}}
     result = {**common, "openai_store": False}
     if settings.reasoning_effort is not None:
         result["openai_reasoning_effort"] = settings.reasoning_effort

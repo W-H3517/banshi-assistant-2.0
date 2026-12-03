@@ -19,7 +19,9 @@ class Settings:
     openai_api: Literal["responses", "chat_completions"] = "responses"
     reasoning_effort: str | None = None
     ollama_base_url: str = "http://localhost:11434/v1"
-    vllm_base_url: str = "http://10.8.58.66:8000/v1"
+    vllm_base_url: str = "https://10.8.58.66:8000/v1"
+    vllm_ca_cert: Path | None = None
+    vllm_enable_thinking: bool = False
 
     @property
     def conversation_model(self):
@@ -52,8 +54,14 @@ class Settings:
             return cls(model=value("OLLAMA_MODEL", "qwen3.5:9b-q8_0"), provider=provider, log_mode=log_mode,
                        ollama_base_url=value("OLLAMA_BASE_URL", "http://localhost:11434/v1"))
         if provider == "vllm":
+            thinking = value("VLLM_ENABLE_THINKING", "false").lower()
+            if thinking not in ("true", "false"):
+                raise ValueError("VLLM_ENABLE_THINKING 必须为 true 或 false")
+            ca_cert = value("VLLM_CA_CERT")
             return cls(api_key=value("VLLM_API_KEY"), model=value("VLLM_MODEL", "qwen"), provider=provider,
-                       log_mode=log_mode, vllm_base_url=value("VLLM_BASE_URL", "http://10.8.58.66:8000/v1"))
+                       log_mode=log_mode, vllm_base_url=value("VLLM_BASE_URL", "https://10.8.58.66:8000/v1"),
+                       vllm_ca_cert=ROOT / ca_cert if ca_cert else None,
+                       vllm_enable_thinking=thinking == "true")
         model = value("OPENAI_MODEL") if provider == "openai" else value("DEEPSEEK_MODEL", "deepseek-flash")
         if not model:
             raise ValueError("请设置OPENAI_MODEL为本次要测试且账号可用的模型")

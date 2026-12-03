@@ -27,7 +27,9 @@ DEEPSEEK_MODEL=deepseek-flash
 # 或本机 Ollama（无需密钥，需先启动 Ollama 并下载模型）：
 #   MODEL_PROVIDER=ollama、OLLAMA_MODEL=qwen3.5:9b-q8_0、OLLAMA_BASE_URL=http://localhost:11434/v1
 # 或院内 GPU 服务器上的 vLLM（需连接 iNode VPN）：
-#   MODEL_PROVIDER=vllm、VLLM_API_KEY、VLLM_MODEL=qwen、VLLM_BASE_URL=http://10.8.58.66:8000/v1
+#   MODEL_PROVIDER=vllm、VLLM_API_KEY、VLLM_MODEL=qwen、VLLM_BASE_URL=https://10.8.58.66:8000/v1、
+#   VLLM_CA_CERT=certs/vllm-ca.crt（院内 CA 证书，不入库）、VLLM_ENABLE_THINKING=false
+#   配好后运行 uv run --locked python scripts/check_llm.py 自检连通、密钥与工具调用
 ```
 
 缺少密钥、Ollama 未启动或未连 VPN 时，登录和知识库照常可用，只有聊天会提示未配置或调用失败。

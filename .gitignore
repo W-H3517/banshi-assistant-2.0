@@ -12,6 +12,12 @@ venv/
 .env.*
 !.env.example
 
+# 院内模型服务的 CA 证书等，不入库
+certs/
+*.crt
+*.pem
+*.key
+
 # Runtime output
 *.log
 *.db

@@ -6,8 +6,8 @@ import pytest
 from pydantic_ai import DeferredToolRequests
 
 from backend.agent import create_agent
-from backend.config import Settings
-from backend.models import create_model, model_settings
+from backend.config import ROOT, Settings
+from backend.models import VLLM_TIMEOUT, create_model, model_settings, vllm_http_client
 
 
 def test_provider_config_keeps_keys_separate_and_existing_conversations(monkeypatch):
@@ -81,23 +81,42 @@ async def test_ollama_tool_roundtrip_uses_local_endpoint_without_thinking():
 
 
 def test_vllm_config_reads_key_and_endpoint(monkeypatch):
-    for name in ["MODEL_PROVIDER", "VLLM_API_KEY", "VLLM_MODEL", "VLLM_BASE_URL"]:
+    for name in ["MODEL_PROVIDER", "VLLM_API_KEY", "VLLM_MODEL", "VLLM_BASE_URL", "VLLM_CA_CERT", "VLLM_ENABLE_THINKING"]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("backend.config.dotenv_values", lambda *args, **kwargs: {
         "MODEL_PROVIDER": "vllm", "DEEPSEEK_API_KEY": "deepseek-test"})
     settings = Settings.load()
     assert settings.api_key == "" and not settings.model_ready
     assert settings.conversation_model == "vllm:qwen"
-    assert settings.vllm_base_url == "http://10.8.58.66:8000/v1"
+    assert settings.vllm_base_url == "https://10.8.58.66:8000/v1"
+    assert settings.vllm_ca_cert is None and not settings.vllm_enable_thinking
     monkeypatch.setenv("VLLM_API_KEY", "vllm-test")
-    monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("VLLM_BASE_URL", "https://127.0.0.1:8000/v1")
+    monkeypatch.setenv("VLLM_CA_CERT", "certs/vllm-ca.crt")
+    monkeypatch.setenv("VLLM_ENABLE_THINKING", "true")
     settings = Settings.load()
     assert settings.api_key == "vllm-test" and settings.model_ready
-    assert settings.vllm_base_url == "http://127.0.0.1:8000/v1"
+    assert settings.vllm_base_url == "https://127.0.0.1:8000/v1"
+    assert settings.vllm_ca_cert == ROOT / "certs/vllm-ca.crt"
+    assert model_settings(settings, "user")["extra_body"] == {"chat_template_kwargs": {"enable_thinking": True}}
+    monkeypatch.setenv("VLLM_ENABLE_THINKING", "yes")
+    with pytest.raises(ValueError, match="VLLM_ENABLE_THINKING"):
+        Settings.load()
+
+
+def test_vllm_client_trusts_only_given_ca_with_long_read_and_connect_retries(tmp_path):
+    client = vllm_http_client(None)
+    assert client is vllm_http_client(None)
+    assert client.timeout == VLLM_TIMEOUT and VLLM_TIMEOUT.read >= 120 and VLLM_TIMEOUT.connect <= 10
+    assert client._transport._pool._retries == 2
+    assert client._transport._pool._keepalive_expiry < 75
+    with pytest.raises(FileNotFoundError):
+        vllm_http_client(tmp_path / "missing.crt")
 
 
 async def test_vllm_tool_roundtrip_sends_bearer_and_disables_thinking():
     settings = Settings(provider="vllm", model="qwen", api_key="vllm-key")
+    assert settings.vllm_base_url.startswith("https://")
     requests, calls = [], []
 
     async def search(query, document_id, node_id, sent_cards):
@@ -126,7 +145,7 @@ async def test_vllm_tool_roundtrip_sends_bearer_and_disables_thinking():
         agent = create_agent(settings, "user", SimpleNamespace(knowledge=SimpleNamespace(search_bundle=search)), model=model)
         result = await agent.run("检查工具流转")
     assert result.output == "完成" and calls == [["住宿限额"]] and len(requests) == 2
-    assert model_settings(settings, "user")["timeout"] >= 120
+    assert "timeout" not in model_settings(settings, "user")
 
 
 @pytest.mark.parametrize("api", ["responses", "chat_completions"])
