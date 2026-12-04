@@ -4,7 +4,6 @@ import mimetypes
 import secrets
 import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -20,10 +19,17 @@ from .chat import ChatService, detail, owned
 from .config import ROOT, Settings
 from .db import Conversation, Database, Document, Login, User, check_password
 from .experiences import router as experience_router
-from .knowledge import DuplicateDocument, KnowledgeBase, public_document
+from .knowledge import KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
-from .parsing import MAX_FILE_BYTES, InvalidPDF
-from .parsing.ocr import OCRUnavailable
+from .parsing import MAX_FILE_BYTES
+from .uploads import (
+    MAX_BATCH_FILES,
+    UploadQueue,
+    check_file,
+    clean_name,
+    public_batch,
+    upload_failure,
+)
 
 UserDep = Annotated[User, Depends(current_user)]
 
@@ -58,9 +64,11 @@ def create_app(settings=None, *, agent_factory=create_agent):
             await db.knowledge.seed()
             await db.knowledge.backfill_experiences()
             app.state.chat = ChatService(db, settings, agent_factory, logs.instrumentation)
+            app.state.uploads = UploadQueue(db.knowledge)
             try:
                 yield
             finally:
+                await app.state.uploads.close()
                 await app.state.chat.close()
         finally:
             await db.engine.dispose()
@@ -123,6 +131,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
     async def reset_demo(user: UserDep):
         require_admin(user, "重置测试数据")
         chat = app.state.chat
+        app.state.uploads.cancel_pending("测试数据已重置，该文件未解析")
         async with chat.lifecycle_lock:
             for task in list(chat.tasks.values()):
                 await chat.cancel(task)
@@ -135,23 +144,39 @@ def create_app(settings=None, *, agent_factory=create_agent):
     @app.post("/api/documents", status_code=201)
     async def upload(file: UploadFile, user: UserDep):
         require_admin(user, "上传制度")
-        filename = Path((file.filename or "").replace("\\", "/")).name
-        if not filename.lower().endswith(".pdf"):
-            raise HTTPException(422, "请上传 .pdf 制度文件")
+        filename = clean_name(file.filename)
         raw = await file.read(MAX_FILE_BYTES + 1)
-        if len(raw) > MAX_FILE_BYTES:
-            raise HTTPException(413, "单份 PDF 不能超过 20 MB")
+        failure = check_file(filename, raw)
+        if failure:
+            raise HTTPException(*failure)
         try:
             return await app.state.db.knowledge.upload(filename, raw, user.id)
-        except DuplicateDocument as exc:
-            raise HTTPException(409, str(exc)) from None
-        except InvalidPDF as exc:
-            raise HTTPException(422, str(exc)) from None
-        except OCRUnavailable as exc:
-            raise HTTPException(503, f"{exc}；文件未入库") from None
-        except Exception:
-            logging.getLogger(__name__).exception("PDF 索引失败，上传未提交")
-            raise HTTPException(503, "PDF 解析或索引失败，文件未入库，请稍后重试") from None
+        except Exception as exc:  # noqa: BLE001 - 统一转换为上传失败说明
+            raise HTTPException(*upload_failure(exc)) from None
+
+    @app.post("/api/document-batches", status_code=202)
+    async def upload_batch(files: list[UploadFile], user: UserDep):
+        """批量上传：立即返回批次，后台逐份解析；用 GET 批次查看每份结果。"""
+        require_admin(user, "上传制度")
+        if len(files) > MAX_BATCH_FILES:
+            raise HTTPException(422, f"一次最多上传 {MAX_BATCH_FILES} 份 PDF")
+        received = [(clean_name(file.filename), await file.read(MAX_FILE_BYTES + 1))
+                    for file in files]
+        return public_batch(app.state.uploads.submit(received, user.id))
+
+    @app.get("/api/document-batches")
+    async def upload_batches(user: UserDep):
+        """最近的批量上传记录，新的在前。"""
+        require_admin(user, "查看上传记录")
+        return [public_batch(batch) for batch in reversed(app.state.uploads.batches.values())]
+
+    @app.get("/api/document-batches/{batch_id}")
+    async def upload_batch_status(batch_id: str, user: UserDep):
+        require_admin(user, "查看上传记录")
+        batch = app.state.uploads.batches.get(batch_id)
+        if batch is None:
+            raise HTTPException(404, "上传记录不存在，服务重启后记录会清空")
+        return public_batch(batch)
 
     @app.delete("/api/documents/{document_id}")
     async def delete_document(document_id: str, user: UserDep):
