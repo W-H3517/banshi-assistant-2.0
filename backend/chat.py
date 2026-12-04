@@ -15,6 +15,7 @@ from pydantic_ai.messages import (
     PartStartEvent,
     TextPart,
     TextPartDelta,
+    ToolCallPart,
     ToolReturnPart,
 )
 from pydantic_ai.usage import RunUsage, UsageLimits
@@ -198,10 +199,19 @@ class ChatService:
                 source["nodes"].append(node_id)
             queue.put_nowait({"type": "source", **source, "nodes": [*source["nodes"]]})
 
+        note = ""  # 本次模型响应里调用工具前说的话，等工具调用事件到达后挂到那一步上
+
         async def events(ctx, stream):
+            nonlocal note
             async for event in stream:
                 text = None
-                if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
+                if isinstance(event, PartStartEvent) and isinstance(event.part, ToolCallPart):
+                    if assistant["text"]:
+                        # 模型一开始调用工具，前面的话就是处理过程：立即移出正文，
+                        # 不等整段参数生成完，减少用户把它当成回答的时间。
+                        note, assistant["text"] = note + assistant["text"], ""
+                        queue.put_nowait({"type": "note", "text": note})
+                elif isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                     # 同一段文字里先后开始的文字块之间空一行。
                     text = ("\n\n" if assistant["text"] else "") + event.part.content
                 elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
@@ -210,10 +220,9 @@ class ChatService:
                     name = event.part.tool_name
                     tool = {"id": event.tool_call_id, "name": name, "status": "running",
                             "input": tool_input(name, event.part.args_as_dict())}
-                    if assistant["text"]:
+                    if note:
                         # 调用工具前说的话属于处理过程，挂在这一步上；正文只留最后的回答。
-                        # 前端收到带 note 的新步骤时清空已显示的正文。
-                        tool["note"], assistant["text"] = assistant["text"], ""
+                        tool["note"], note = note, ""
                     assistant["tools"].append(tool)
                     queue.put_nowait({"type": "tool", **tool})
                 elif isinstance(event, FunctionToolResultEvent):

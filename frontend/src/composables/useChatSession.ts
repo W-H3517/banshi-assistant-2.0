@@ -110,14 +110,16 @@ export function useChatSession() {
       await scrollDown()
       await streamTurn(id, { prompt: answering ? '' : prompt, answers }, event => {
         if (event.type === 'delta') message.text += event.text
+        // 模型开始调用工具：已显示的正文其实是过程说明，移到过程区。
+        if (event.type === 'note') { message.text = ''; message.note = event.text }
         // 同一工具、同一来源会多次推送（状态变化、段落累加），按标识替换。
         if (event.type === 'tool') {
           const { type: _, ...tool } = event
           const index = message.tools.findIndex(t => t.id === tool.id)
           if (index !== -1) message.tools[index] = tool
           else {
-            // 带说明的新步骤：已流式显示的正文就是这段说明，后端已把它移进过程。
-            if (tool.note) message.text = ''
+            // 带说明的新步骤：说明已挂到这一步上，不再单独显示。
+            if (tool.note) message.note = ''
             message.tools.push(tool)
           }
         }
