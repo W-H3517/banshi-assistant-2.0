@@ -105,7 +105,8 @@ def test_reused_item_gets_content_back_when_its_source_turn_is_compacted():
 def test_compacted_listing_expands_shared_path_keys():
     items = [item("n:1", "正文" * 50) | {"path": "p1 / 3.住宿"}, item("n:2", "正文" * 50) | {"path": "p1"}]
     first = search_turn("第一问", "a", items)
-    first[2].parts[0].content["paths"] = {"p1": "第一篇 / （一）差旅费"}
+    # 共用路径可嵌套：p1 写成 p2 下的一级，压缩后要逐级展开。
+    first[2].parts[0].content["paths"] = {"p1": "p2 / （一）差旅费", "p2": "第一篇"}
     current = search_turn("第二问", "b", [])[:1]
     listing = compact_view(first + current, budget=0).messages[1].parts[0].content.splitlines()
     assert listing[2:] == [
