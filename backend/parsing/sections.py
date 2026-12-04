@@ -29,7 +29,7 @@ def exclude_blocks(pages):
         for block in page["blocks"]:
             text = block["text"].strip()
             reason = block.get("excluded_reason", "")
-            if block["edge"] and (PAGE_NUMBER.fullmatch(text) or text == str(page["number"])):
+            if block["edge"] and PAGE_NUMBER.fullmatch(text):
                 reason, block["kind"] = "页边页码", "page_number"
             elif block["edge"] and edge_counts[text] >= max(3, len(pages) * .6):
                 reason, block["kind"] = "多页重复页边文字", "running_header"
@@ -46,6 +46,38 @@ def exclude_blocks(pages):
     return kept, removed
 
 
+FOOTNOTE_START = re.compile(r"^(\d{1,2})\s*(\S.*)$")
+# 正文里的脚注编号紧跟在汉字或右括号后，且后面不是年、元、条等量词。
+FOOTNOTE_MARK = re.compile(r"(?<=[一-鿿）)])(\d{1,2})(?![\d.．年月日号条款项章节个人次天元万千百类期级倍岁周时])")
+
+
+def inline_footnotes(pages):
+    """把同页脚注写回正文编号处，如“限额内4，”改为“限额内〔注4：相关标准详见附录一。〕，”。
+
+    脚注块仍按独立脚注排除，原页保留；插入的文字没有坐标。每条脚注只写回本页第一个对应编号。"""
+    for page in pages:
+        notes, last = {}, None
+        for block in page["blocks"]:
+            if block["kind"] != "footnote":
+                continue
+            if match := FOOTNOTE_START.match(block["text"].strip()):
+                last = match[1]
+                notes[last] = match[2]
+            elif last:
+                notes[last] += block["text"].strip()
+        for block in page["blocks"]:
+            if not notes or block["kind"] != "text":
+                continue
+            found = [(match.span(), notes.pop(match[1])) for match in FOOTNOTE_MARK.finditer(block["text"])
+                     if match[1] in notes]
+            for (start, end), note in reversed(found):
+                text, boxes = block["text"], block.get("boxes", [None] * len(block["text"]))
+                after = f"：{note}〕"
+                block["text"] = text[:start] + "〔注" + text[start:end] + after + text[end:]
+                block["boxes"] = (boxes[:start] + [None, None] + boxes[start:end]
+                                  + [None] * len(after) + boxes[end:])
+
+
 def left_margins(pages):
     """每页正文左边界（取第 20 百分位），用于判断首行缩进。"""
     margins = {}
@@ -55,6 +87,17 @@ def left_margins(pages):
                     and not block.get("excluded_reason"))
         margins[page["number"]] = xs[len(xs) // 5] if xs else None
     return margins
+
+
+def right_edges(pages):
+    """每页正文右边界（取第 80 百分位），用于判断一行是否排满后折行。"""
+    edges = {}
+    for page in pages:
+        xs = sorted(block["bbox"][2] for block in page["blocks"]
+                    if block["kind"] == "text" and block.get("bbox")
+                    and not block.get("excluded_reason"))
+        edges[page["number"]] = xs[len(xs) * 4 // 5] if xs else None
+    return edges
 
 
 def judge_boundary(section):
@@ -72,8 +115,9 @@ def judge_boundary(section):
 
 
 def assemble_document(pages, title):
+    inline_footnotes(pages)
     blocks, removed = exclude_blocks(pages)
-    margins = left_margins(pages)
+    margins, rights = left_margins(pages), right_edges(pages)
     sections, current = [], None
 
     def finish(boundary):
@@ -102,6 +146,18 @@ def assemble_document(pages, title):
         left = margins[block["page"]]
         return bool(left is not None and block.get("bbox")
                     and block["bbox"][0] - left > block.get("font_size", 12) * 1.3)
+
+    def full_line(block):
+        """排满一行（扫描件的折行）：右端接近正文右边界。"""
+        right, box = rights[block["page"]], block.get("bbox")
+        if right is None or not box:
+            return False
+        return box[2] >= right - (block.get("font_size") or box[3] - box[1]) * 1.5
+
+    def heading_of(block):
+        """小标题层级；“（一）”“一、”开头但排满一行的是折行的正文（如“负责人出差，出”接“差申请”）。"""
+        level = heading_level(block["text"])
+        return None if level in (3, 4) and full_line(block) else level
 
     def separator_for(text):
         previous = current["content"]
@@ -150,7 +206,7 @@ def assemble_document(pages, title):
             if not ended:
                 # 分点首行是小标题（如“（一）成立谈判小组”）时，其后正文另起一行。
                 subtitle = (len(current["source_spans"]) == 1 and indented(block)
-                            and heading_level(current["content"]) is not None)
+                            and heading_of(blocks[index - 1]) is not None)
                 append(block, "\n" if subtitle else separator_for(text))
                 continue
             listing = None
@@ -159,7 +215,7 @@ def assemble_document(pages, title):
                 and (ARTICLE.match(current["content"])
                      # 普通段落的冒号帽句；首项本身像小标题（如通知里的“一、规范出行”）时不算分点。
                      or current["kind"] == "text" and current["content"].rstrip().endswith(CAP_END)
-                     and heading_level(text) is None)):
+                     and heading_of(block) is None)):
             listing = {"cap_id": current["id"], "level": marker[0], "next": 2}
             begin(marker[2], "item")
             current["cap_id"] = listing["cap_id"]
@@ -176,7 +232,7 @@ def assemble_document(pages, title):
             if current is None or current["kind"] != "document_title":
                 begin(title or text, "document_title")
             append(block)
-        elif heading_level(text) is not None:
+        elif heading_of(block) is not None:
             begin(text, "heading")
             append(block)
         elif label := article_label(text):

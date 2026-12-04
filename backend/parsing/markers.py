@@ -5,7 +5,8 @@ import re
 NUMBER = r"[零〇一二三四五六七八九十百千两\d]+"
 ARTICLE = re.compile(rf"^(第\s*{NUMBER}\s*条)(.*)$", re.DOTALL)
 ANNEX = re.compile(r"^附件\s*\d+\s*$")
-PAGE_NUMBER = re.compile(r"^(?:[-—–]\s*\d+\s*[-—–]|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$")
+# 页边单独一行的数字即页码：印刷页码常与 PDF 页序不同（封面、目录不计页），扫描件还会识别出“-57”这类残缺写法。
+PAGE_NUMBER = re.compile(r"^(?:[-—–]?\s*\d{1,3}\s*[-—–]?|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$")
 TOC_ENTRY = re.compile(r"(?:\.{5,}|…{2,}|·{5,})\s*\d+\s*$")
 EFFECT_START = re.compile(
     r"^(?:本(?:通知|办法|规定|细则).*(?:施行|实施|执行)|此前.*(?:规定|办法)|同时废止|以.+为准)")
@@ -23,7 +24,8 @@ def heading_level(text):
         return 1
     if re.match(rf"^第\s*{NUMBER}\s*节", text):
         return 2
-    if len(text) <= 80 and not re.search(r"[。！？；：:]|应当|必须|不得|严禁", text):
+    # 句末问号可以是小标题（如“（二）工会经费支出如何报销？”），其下还有编号条目；句中标点仍表示正文。
+    if len(text) <= 80 and not re.search(r"[。！？；：:]|应当|必须|不得|严禁", re.sub(r"[？?]$", "", text)):
         if re.match(r"^[一二三四五六七八九十]+、", text):
             return 3
         if re.match(r"^[（(][一二三四五六七八九十]+[）)]", text):

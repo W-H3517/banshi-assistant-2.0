@@ -7,12 +7,12 @@ from backend.parsing.sections import assemble_document
 
 
 def ocr_pages(lines):
-    """单页 OCR 行：x=80 为首行缩进，x=50 为折行续行。"""
+    """单页 OCR 行：x=80 为首行缩进，x=50 为折行续行；每字宽 16，最右到 550。"""
     page = {'number': 1, 'width': 600, 'height': 2000, 'view_box': [0, 0, 600, 2000], 'ocr': True}
     page['blocks'] = [{'id': f'p1:b{i}', 'page': 1, 'kind': 'text', 'text': text,
                        'boxes': [[x, 300 + i * 30, 550, 320 + i * 30]] * len(text),
                        'confidence': .99, 'method': 'ocr', 'edge': False,
-                       'bbox': [x, 300 + i * 30, 550, 320 + i * 30]}
+                       'bbox': [x, 300 + i * 30, min(550, x + 16 * len(text)), 320 + i * 30]}
                       for i, (x, text) in enumerate(lines)]
     return [page]
 

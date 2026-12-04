@@ -16,6 +16,7 @@ from backend.config import Settings
 from backend.db import Chunk, Document, DocumentIndex
 from backend.embeddings import LocalEmbeddings
 from backend.indexing import prepare_document
+from backend.indexing.structure import build_structure
 from backend.knowledge import KnowledgeBase
 from backend.parsing.ocr import LocalOCR
 from backend.parsing.sections import assemble_document
@@ -180,3 +181,61 @@ def test_reindex_command_clears_running_left_by_a_crash(tmp_path, monkeypatch):
     monkeypatch.setattr(reindex, "check_port", lambda: ["端口被占用"])
     with pytest.raises(SystemExit, match="后端正在运行"):
         asyncio.run(reindex.main())
+
+
+def page_blocks(number, lines):
+    """lines: (文字, 种类, 是否页边, x1)；x1 为行右端，用于判断排满一行。"""
+    return [{"id": f"p{number}:b{i}", "page": number, "kind": kind, "text": text, "edge": edge,
+             "method": "ocr", "confidence": None, "boxes": [None] * len(text),
+             "bbox": [100 if i else 80, 100 + 20 * i, right, 112 + 20 * i]}
+            for i, (text, kind, edge, right) in enumerate(lines)]
+
+
+def test_footnote_is_written_back_at_its_mark_and_bare_edge_number_is_page_number():
+    first = page_blocks(1, [
+        ("出差人员应当在职务级别对应的住宿费标准限额内4，凭据报销住宿费。", "text", False, 500),
+        ("4 相关差旅住宿费标准详见", "footnote", True, 300),
+        ("附录一。", "footnote", True, 200),
+        ("8", "text", True, 300)])
+    second = page_blocks(2, [("报销时提供发票。", "text", False, 500)])
+    result = assemble_document([{"number": 1, "blocks": first}, {"number": 2, "blocks": second}], "")
+    text = "".join(section["content"] for section in result["sections"])
+    assert "限额内〔注4：相关差旅住宿费标准详见附录一。〕，凭据报销" in text
+    assert "8" not in text
+    assert {line["reason"] for line in result["removed_lines"]} == {"页边页码", "独立脚注，原页保留用于核验"}
+    span = result["sections"][0]["source_spans"][0]
+    assert len(span["boxes"]) == span["end"] - span["start"]
+
+
+def test_wrapped_numbered_line_is_body_text_not_a_heading():
+    blocks = page_blocks(1, [
+        ("（一）院各部门负责人出差，出", "text", False, 500),
+        ("差申请和报销均须经分管院领导审批。", "text", False, 420),
+        ("（二）成立谈判小组", "text", False, 260),
+        ("谈判小组由采购人代表组成。", "text", False, 420)])
+    result = assemble_document([{"number": 1, "blocks": blocks}], "")
+    contents = [s["content"] for s in result["sections"]]
+    # 排满一行的“（一）……出”是折行，与下一行接成一段；短的“（二）成立谈判小组”仍是小标题。
+    assert "（一）院各部门负责人出差，出差申请和报销均须经分管院领导审批。" in contents[0]
+    assert [s["kind"] for s in result["sections"]][-2:] == ["heading", "text"]
+    assert contents[-2] == "（二）成立谈判小组"
+
+
+def test_numbered_question_is_a_heading_over_following_items():
+    blocks = page_blocks(1, [
+        ("三、工会经费支出", "text", False, 200),
+        ("4.困难职工帮扶支出。", "text", False, 500),
+        ("（二）工会经费支出如何报销？", "text", False, 300),
+        ("1.在财务系统填报报销单。", "text", False, 500),
+        ("（三）公务卡的使用范围是什么？", "text", False, 300),
+        ("三公经费支出均须使用公务卡。", "text", False, 500)])
+    sections = assemble_document([{"number": 1, "blocks": blocks}], "")["sections"]
+    structure = build_structure(sections, [], "手册", "手册.pdf")
+    nodes = {n["id"]: n for n in structure["nodes"]}
+    item = next(n for n in structure["nodes"] if n["label"].startswith("1.在财务系统"))
+    # 编号问句是小标题：其后的条目挂在它下面，而不是挂到上一条“4.”下。
+    assert nodes[item["parent_id"]]["label"] == "（二）工会经费支出如何报销？"
+    assert nodes[nodes[item["parent_id"]]["parent_id"]]["label"] == "三、工会经费支出"
+    # 紧随其后的正文段落并入该小标题，不单独剩一个问句片段。
+    units = [u["content"] for u in structure["units"]]
+    assert "（三）公务卡的使用范围是什么？\n三公经费支出均须使用公务卡。" in units

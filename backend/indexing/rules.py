@@ -17,7 +17,7 @@ def build_rule_card(structure):
                 continue
             text = match[0]
             kinds = []
-            if re.search(r"不一致.*为准|同时废止|予以废止|本(?:通知|办法|规定|细则).*(?:施行|实施)", text):
+            if re.search(r"不一致.*为准|同时废止|予以废止|本(?:通知|办法|规定|细则)(?:.*(?:施行|实施)|自.*执行)", text):
                 kinds.append("effect")
             if re.search(r"适用(?:于|范围)|因公临时出国[（(]境[）)].*(?:执行|办法)", text):
                 kinds.append("scope")
