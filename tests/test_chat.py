@@ -488,13 +488,45 @@ async def test_over_budget_history_is_compacted_only_in_requests(chat, monkeypat
             stream = await chat.service.start(chat.user, chat.conversation.id, prompt, {})
             await wait(drain(stream))
     assert len(requests) == 4
-    # 第二轮请求里，上一轮的工具过程换成出处列表，当前轮保留原样。
+    # 第二轮请求里，上一轮的检索记录留在工具返回里、去掉正文；助手回答只有回答本身。
     roles = [message["role"] for message in requests[2]]
-    assert roles[-3:] == ["user", "assistant", "user"] and "tool" not in roles
-    listing = requests[2][-2]["content"]
-    assert "系统压缩的检索记录" in listing and "node_id=node:1" in listing
-    assert "第1轮回答" in listing and "固定片段" not in listing
+    assert roles[-5:] == ["user", "assistant", "tool", "assistant", "user"]
+    record = json.loads(requests[2][-3]["content"])
+    assert record["compacted"] and "固定片段" not in requests[2][-3]["content"]
+    assert requests[2][-2]["content"] == "第1轮回答"
     # 数据库保留原始历史。
     saved = await current(chat)
     kinds = [part["part_kind"] for message in saved.history for part in message["parts"]]
     assert kinds.count("tool-return") == 2
+
+
+async def test_answer_leaking_retrieval_record_is_regenerated(chat):
+    async def search(queries, document_id, node_id, sent):
+        return {"items": [], "documents": {}, "experiences": [], "rule_cards": []}
+
+    chat.db.knowledge = SimpleNamespace(search_bundle=search)
+    requests = []
+
+    def handler(request):
+        messages = json.loads(request.content)["messages"]
+        requests.append(messages)
+        if len(requests) == 1:
+            # 模型不检索，直接仿写一段检索记录当回答。
+            return sse({"role": "assistant", "content": "【系统压缩的检索记录】 1. 检索 node_id=node:x"})
+        assert "node_id" in messages[-1]["content"] and messages[-1]["role"] == "user"
+        return sse({"role": "assistant", "content": "正式回答"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        model = OpenAIChatModel(chat.settings.model, provider=DeepSeekProvider(
+            api_key="test-key", http_client=client))
+        chat.service.agent_factory = lambda settings, user_id, db: create_agent(
+            settings, user_id, db, model=model)
+        stream = await chat.service.start(chat.user, chat.conversation.id, "问题", {})
+        frames = [json.loads(frame[6:]) for frame in await wait(drain(stream))
+                  if frame.startswith("data: ")]
+    assert len(requests) == 2
+    # 被退回的回答先推给了前端，随后用 note 事件撤下，最终正文只有重新生成的回答。
+    kinds = [frame["type"] for frame in frames]
+    assert kinds.index("note") > kinds.index("delta")
+    saved = await current(chat)
+    assert saved.transcript[-1]["text"] == "正式回答"

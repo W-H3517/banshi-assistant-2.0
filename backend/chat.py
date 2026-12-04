@@ -13,6 +13,7 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     PartDeltaEvent,
     PartStartEvent,
+    RetryFeedbackPart,
     TextPart,
     TextPartDelta,
     ToolCallPart,
@@ -203,6 +204,10 @@ class ChatService:
 
         async def events(ctx, stream):
             nonlocal note
+            if any(isinstance(part, RetryFeedbackPart) for part in ctx.messages[-1].parts):
+                # 上一段回答被输出校验退回：撤下已推给前端的正文，等重新生成。
+                assistant["text"] = ""
+                queue.put_nowait({"type": "note", "text": note})
             async for event in stream:
                 text = None
                 if isinstance(event, PartStartEvent) and isinstance(event.part, ToolCallPart):

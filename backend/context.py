@@ -1,8 +1,9 @@
-"""发给模型的上下文视图：已结束轮次超出预算时，把工具过程换成检索出处列表。
+"""发给模型的上下文视图：已结束轮次超出预算时，工具返回去掉正文只留出处。
 
 数据库与运行历史保留原文，只在每次请求模型前生成视图。"""
 
 import json
+import re
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
@@ -10,6 +11,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
+    RetryFeedbackPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -21,7 +23,7 @@ CONTEXT_WINDOW = 65536
 HISTORY_TOKEN_BUDGET = 24000
 # 按远程会话实测，消息内容每字符约 0.55 token，取保守值。
 TOKENS_PER_CHAR = 0.6
-COMPACT_HEADER = "【系统压缩的检索记录：原文已省略，需要原文时按 node_id 限定重新检索】"
+COMPACT_NOTE = "早前轮次的检索结果，原文已省略；需要原文时按 node_id 或 document_id 限定重新检索"
 
 
 class View(NamedTuple):
@@ -69,79 +71,127 @@ def full_path(path, paths):
     return full_path(" / ".join(filter(None, (paths[head], rest))), paths)
 
 
-def describe(call, part, listed):
-    """一次工具调用的出处条目；跳过的多余搜索返回 None。listed 是本轮已列出的出处，不重复列。"""
-    args = call.args_as_dict() if call else {}
-    content = part.content
+def cited_pages(text):
+    """最终回答里引用过的 (文件 ID, 页码)。"""
+    return {(doc, int(page)) for doc, page in re.findall(r"/api/documents/([^#)\s]+)#page=(\d+)", text)}
+
+
+def compact_search(content, listed, cited):
+    """搜索返回的压缩版：去掉正文和规则卡；只列最终回答引用过的命中，其余计数；本轮已列的不重复。"""
+    titles = content.get("documents", {})
+    items, omitted, repeated = [], 0, 0
+    for item in content.get("items", []):
+        if item["node_id"] in listed:
+            repeated += 1
+            continue
+        listed.add(item["node_id"])
+        if not any((item["id"], page) in cited for page in item.get("pages", [])):
+            omitted += 1
+            continue
+        entry = {"title": titles.get(item["id"], item["id"]), "pages": item.get("pages", [])}
+        if item.get("kind") in ("table", "table_card"):
+            entry["kind"] = item["kind"]
+        if item.get("path"):
+            entry["path"] = full_path(item["path"], content.get("paths", {}))
+        items.append(entry | {"node_id": item["node_id"], "citation": item["citation"]})
+    experiences = []
+    for item in content.get("experiences", []):
+        if item["id"] in listed:
+            repeated += 1
+            continue
+        listed.add(item["id"])
+        experiences.append({"tags": item.get("tags", []), "citation": item["citation"]})
+    result = {"compacted": COMPACT_NOTE, "items": items, "experiences": experiences}
+    if omitted:
+        result["omitted"] = f"另有 {omitted} 条命中未被回答引用，已省略"
+    if repeated:
+        result["repeated"] = f"另有 {repeated} 条与本轮前面的结果相同"
+    return result
+
+
+def compact_table(content):
+    table = content.get("table", {})
+    rows = content.get("rows", [])
+    pages = sorted({row["page"] for row in rows}) or table.get("header_pages", [])
+    result = {"compacted": COMPACT_NOTE, "title": content.get("title", ""),
+              "table": table.get("label", ""), "row_count": len(rows)}
+    if pages:
+        result["citation"] = f"/api/documents/{content.get('id')}#page={pages[0]}"
+    return result
+
+
+def compact_return(part, listed, cited):
+    """压缩一次工具返回；多余的被跳过搜索返回 None，连同其调用一起去掉。"""
     if part.tool_name == "search_documents":
-        if "skipped" in content:
-            return None
-        titles = content.get("documents", {})
-        scope = []
-        if args.get("document_id"):
-            scope.append("限定文件：" + titles.get(args["document_id"], args["document_id"]))
-        if args.get("node_id"):
-            scope.append("限定节点：" + args["node_id"])
-        line = "检索 " + json.dumps(args.get("queries", content.get("queries", [])), ensure_ascii=False)
-        lines = [line + (f"（{'；'.join(scope)}）" if scope else "")]
-        repeated = 0
-        for item in content.get("items", []):
-            if item["node_id"] in listed:
-                repeated += 1
-                continue
-            listed.add(item["node_id"])
-            pages = "、".join(str(page) for page in item.get("pages", []))
-            fields = [titles.get(item["id"], item["id"]), f"第{pages}页"]
-            if item.get("kind") in ("table", "table_card"):
-                fields.append("表格")
-            if item.get("path"):
-                fields.append(full_path(item["path"], content.get("paths", {})))
-            fields += [f"node_id={item['node_id']}", f"citation={item['citation']}"]
-            lines.append("   - " + " ".join(fields))
-        for item in content.get("experiences", []):
-            if item["id"] in listed:
-                repeated += 1
-                continue
-            listed.add(item["id"])
-            lines.append(f"   - 某同事的经验（{'、'.join(item.get('tags', []))}） citation={item['citation']}")
-        if repeated:
-            lines.append(f"   - 另有 {repeated} 条与上面已列出处相同")
-        elif not content.get("items") and not content.get("experiences"):
-            lines.append("   - 无命中")
-        return "\n".join(lines)
+        return None if "skipped" in part.content else compact_search(part.content, listed, cited)
     if part.tool_name == "query_table":
-        table = content.get("table", {})
-        rows = content.get("rows", [])
-        pages = sorted({row["page"] for row in rows}) or table.get("header_pages", [])
-        line = (f"查表 {content.get('title', '')}《{table.get('label', '')}》 "
-                f"table_id={args.get('table_id', table.get('node_id', ''))}")
-        if args.get("keywords"):
-            line += " 关键词" + json.dumps(args["keywords"], ensure_ascii=False)
-        line += f" → {len(rows)} 行"
-        if pages:
-            line += f" citation=/api/documents/{content.get('id')}#page={pages[0]}"
-        return line
-    if part.tool_name == "ask_question":
-        return f"追问「{args.get('question', '')}」→ 用户回答「{content}」"
-    return f"调用 {part.tool_name}"
+        return compact_table(part.content)
+    return part.content
+
+
+def is_rejected_answer(message, following):
+    """被输出校验退回的回答：没有工具调用，紧跟的请求带重试反馈。"""
+    return (isinstance(message, ModelResponse)
+            and not any(isinstance(part, ToolCallPart) for part in message.parts)
+            and isinstance(following, ModelRequest)
+            and any(isinstance(part, RetryFeedbackPart) for part in following.parts))
+
+
+def drop_rejected(turn):
+    """去掉已结束轮次中被退回的回答及其重试反馈，避免模型在后续轮次里模仿；没有时原样返回。"""
+    rejected = {index for index, message in enumerate(turn[:-1]) if is_rejected_answer(message, turn[index + 1])}
+    if not rejected:
+        return turn
+    kept = []
+    for index, message in enumerate(turn):
+        if index in rejected:
+            continue
+        if index - 1 in rejected:
+            parts = [part for part in message.parts if not isinstance(part, RetryFeedbackPart)]
+            if not parts:
+                continue
+            message = replace(message, parts=parts)
+        kept.append(message)
+    return kept
 
 
 def compact_turn(turn):
-    """一轮压缩为：用户提问 + （出处列表 + 最终回答）。没有工具过程的轮次原样返回。"""
-    calls = {part.tool_call_id: part for message in turn if isinstance(message, ModelResponse)
-             for part in message.parts if isinstance(part, ToolCallPart)}
-    listed = set()
-    entries = [entry for message in turn if isinstance(message, ModelRequest)
-               for part in message.parts if isinstance(part, ToolReturnPart)
-               if (entry := describe(calls.get(part.tool_call_id), part, listed))]
+    """一轮压缩为：用户提问、按原顺序保留的工具调用（返回去掉正文）和最终回答。
+
+    出处放在工具返回里而不是回答文本里，模型不会把它当成自己写过的回答去模仿。没有工具过程的轮次原样返回。"""
+    turn = drop_rejected(turn)
     responses = [message for message in turn if isinstance(message, ModelResponse)]
+    calls = {part.tool_call_id for message in responses for part in message.parts
+             if isinstance(part, ToolCallPart)}
     if not calls or not responses:
         return turn
-    listing = "\n".join([COMPACT_HEADER] + [f"{index}. {entry}" for index, entry in enumerate(entries, 1)])
     final = responses[-1]
     answer = [part for part in final.parts if isinstance(part, TextPart)]
-    question = replace(turn[0], parts=[part for part in turn[0].parts if isinstance(part, UserPromptPart)])
-    return [question, replace(final, parts=[TextPart(listing), *answer])]
+    cited = cited_pages("".join(part.content for part in answer))
+    listed, returns = set(), {}
+    for message in turn:
+        if isinstance(message, ModelRequest):
+            for part in message.parts:
+                if (isinstance(part, ToolReturnPart) and part.outcome == "success"
+                        and part.tool_call_id in calls):
+                    content = compact_return(part, listed, cited)
+                    if content is not None:
+                        returns[part.tool_call_id] = replace(part, content=content)
+    compacted = []
+    for message in turn:
+        if message is final:
+            parts = answer
+        elif isinstance(message, ModelResponse):
+            parts = [part for part in message.parts
+                     if isinstance(part, ToolCallPart) and part.tool_call_id in returns]
+        else:
+            parts = [returns[part.tool_call_id] if isinstance(part, ToolReturnPart) else part
+                     for part in message.parts
+                     if isinstance(part, UserPromptPart)
+                     or (isinstance(part, ToolReturnPart) and part.tool_call_id in returns)]
+        if parts:
+            compacted.append(replace(message, parts=parts))
+    return compacted
 
 
 def restore(content, latest, visible):
@@ -179,6 +229,7 @@ def remember(content, latest):
 def compact_view(messages, budget=None):
     budget = HISTORY_TOKEN_BUDGET if budget is None else budget
     prefix, turns = split_turns(messages)
+    turns = [drop_rejected(turn) for turn in turns[:-1]] + turns[-1:]
     finished = turns[:-1]
     shown = list(finished)
     total = sum(estimate(turn) for turn in finished)
