@@ -331,3 +331,44 @@ async def test_stop_and_concurrent_turn_protect_history(tmp_path):
     assert saved.transcript == [{"role": "assistant", "text": "已保存"}]
     assert saved.history == []
     await db.engine.dispose()
+
+
+def test_batch_upload_parses_files_one_by_one_and_reports_each(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        login(client, "alice")
+        assert client.post("/api/document-batches", files=[
+            ("files", ("a.pdf", make_pdf(["甲"]), "application/pdf"))]).status_code == 403
+        assert client.get("/api/document-batches").status_code == 403
+        login(client)
+        good = make_pdf(["批量制度甲\n\n一、差旅住宿须凭发票报销。"])
+        batch = client.post("/api/document-batches", files=[
+            ("files", ("甲.pdf", good, "application/pdf")),
+            ("files", ("重复.pdf", good, "application/pdf")),
+            ("files", ("损坏.pdf", b"not a pdf", "application/pdf")),
+            ("files", ("说明.docx", b"x", "application/octet-stream")),
+            ("files", ("乙.pdf", make_pdf(["批量制度乙\n\n二、会议费按标准列支。"]),
+                       "application/pdf")),
+        ])
+        assert batch.status_code == 202
+        batch = batch.json()
+        assert batch["total"] == 5
+        assert batch["items"][3] == {"filename": "说明.docx", "status": "failed",
+                                     "message": "请上传 .pdf 制度文件", "document": None}
+
+        async def wait():
+            while not client.app.state.uploads.pending.empty() or any(
+                    item["status"] == "parsing"
+                    for item in client.app.state.uploads.batches[batch["id"]]["items"]):
+                await asyncio.sleep(0.05)
+        client.portal.call(wait)
+        result = client.get(f"/api/document-batches/{batch['id']}").json()
+        assert result["finished"] and (result["done"], result["failed"]) == (2, 3)
+        assert [item["status"] for item in result["items"]] == [
+            "done", "failed", "failed", "failed", "done"]
+        assert result["items"][1]["message"] == "该 PDF 已在知识库中，无需重复上传"
+        assert result["items"][2]["message"] == "文件不是有效的 PDF"
+        titles = {doc["id"] for doc in client.get("/api/documents").json()}
+        assert {result["items"][0]["document"]["id"], result["items"][4]["document"]["id"]} <= titles
+        assert [b["id"] for b in client.get("/api/document-batches").json()] == [batch["id"]]
+        assert client.get("/api/document-batches/missing").status_code == 404
