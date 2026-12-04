@@ -87,7 +87,9 @@ def describe(call, part, listed):
             if item.get("kind") in ("table", "table_card"):
                 fields.append("表格")
             if item.get("path"):
-                fields.append(item["path"])
+                # 共用的上级路径在返回里只列一次，压缩后的出处列表写回全称。
+                head, _, rest = item["path"].partition(" / ")
+                fields.append(" / ".join(filter(None, (content.get("paths", {}).get(head, head), rest))))
             fields += [f"node_id={item['node_id']}", f"citation={item['citation']}"]
             lines.append("   - " + " ".join(fields))
         for item in content.get("experiences", []):

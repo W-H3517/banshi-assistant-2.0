@@ -100,3 +100,15 @@ def test_reused_item_gets_content_back_when_its_source_turn_is_compacted():
     # 两轮都在上下文中时保持 reused。
     kept = compact_view(first + second + current)
     assert kept.messages[6].parts[0].content["items"][0]["reused"] is True
+
+
+def test_compacted_listing_expands_shared_path_keys():
+    items = [item("n:1", "正文" * 50) | {"path": "p1 / 3.住宿"}, item("n:2", "正文" * 50) | {"path": "p1"}]
+    first = search_turn("第一问", "a", items)
+    first[2].parts[0].content["paths"] = {"p1": "第一篇 / （一）差旅费"}
+    current = search_turn("第二问", "b", [])[:1]
+    listing = compact_view(first + current, budget=0).messages[1].parts[0].content.splitlines()
+    assert listing[2:] == [
+        "   - 差旅办法 第3页 第一篇 / （一）差旅费 / 3.住宿 node_id=n:1 citation=/api/documents/doc#page=3",
+        "   - 差旅办法 第3页 第一篇 / （一）差旅费 node_id=n:2 citation=/api/documents/doc#page=3",
+    ]

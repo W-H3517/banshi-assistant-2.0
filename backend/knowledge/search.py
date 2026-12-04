@@ -28,6 +28,7 @@ MIN_SIMILARITY = 0.40
 # 按表格问答评测定的值：正确条目与第一组的差距最大为 0.116，取 0.15 留余量。
 KEEP_AT_LEAST = 3
 SIMILARITY_GAP = 0.15
+SHARED_PATH_MIN = 10  # 上级路径至少这么长才换成编号，短路径直接写出更易读
 
 
 def terms(text, precise=False):
@@ -42,11 +43,51 @@ def fingerprint(text):
     return re.sub(r"[\W_]+", "", text).casefold()
 
 
-def compact(hit, multiple):
+def source_levels(hit):
+    """命中的上级路径与条目路径；末级与正文开头相同时省略末级，整表正文已写明所属时都省略。"""
+    chapter, article = hit["source"]["chapter"], hit["source"]["article"]
+    full = " / ".join(filter(None, (chapter, article)))
+    if full and f"所属：{full}\n" in hit["content"]:
+        return "", ""
+    levels = full.split(" / ")
+    if full and (last := fingerprint(levels[-1])) and fingerprint(hit["content"]).startswith(last):
+        if article:
+            article = " / ".join(article.split(" / ")[:-1])
+        else:
+            chapter = " / ".join(chapter.split(" / ")[:-1])
+    return chapter, article
+
+
+def shared_paths(hits):
+    """同一次返回里被多条命中共用的上级路径只列一次，编号为 p1、p2…。
+
+    每条命中取与其他命中共用的最长上级路径（不短于 SHARED_PATH_MIN 字）；
+    返回 {章节路径: 改写后的路径} 和 {编号: 共用路径}。"""
+    chapters = [source_levels(hit)[0] for hit in hits]
+    counts = {}
+    for chapter in set(chapters):
+        levels = chapter.split(" / ")
+        for depth in range(1, len(levels) + 1):
+            prefix = " / ".join(levels[:depth])
+            counts[prefix] = counts.get(prefix, 0) + chapters.count(chapter)
+    keys, rewritten = {}, {}
+    for chapter in chapters:
+        levels = chapter.split(" / ")
+        for depth in range(len(levels), 0, -1):
+            prefix = " / ".join(levels[:depth])
+            if counts[prefix] > 1 and len(prefix) >= SHARED_PATH_MIN:
+                key = keys.setdefault(prefix, f"p{len(keys) + 1}")
+                rewritten[chapter] = " / ".join([key, *levels[depth:]])
+                break
+    return rewritten, {key: prefix for prefix, key in keys.items()}
+
+
+def compact(hit, multiple, shared):
     """交给模型的命中条目：只保留定位、引用和正文，默认状态不输出。"""
     item = {"id": hit["id"], "node_id": hit["node_id"], "pages": hit["pages"],
             "citation": hit["citation"]}
-    if path := " / ".join(filter(None, (hit["source"]["chapter"], hit["source"]["article"]))):
+    chapter, article = source_levels(hit)
+    if path := " / ".join(filter(None, (shared.get(chapter, chapter), article))):
         item["path"] = path
     if hit["article_id"] and hit["article_id"] != hit["node_id"]:
         item["article_id"] = hit["article_id"]
@@ -222,7 +263,8 @@ class Search:
             (i for i, words in enumerate(corpus) if set(words).intersection(query_terms)),
             key=lambda i: -lexical[i],
         )
-        semantic_order = [int(i) for i in np.argsort(-similarities)
+        # 稳定排序：内容相同的片段并列时按入库顺序，归属哪份文件在各次查询间一致。
+        semantic_order = [int(i) for i in np.argsort(-similarities, kind="stable")
                           if similarities[i] >= MIN_SIMILARITY]
         scores, candidates, places = {}, set(), []
         # 每路先限制阅读单元数；同一单元的多个子片段只贡献一次排名。
@@ -282,10 +324,12 @@ class Search:
         sent_cards = set() if sent_cards is None else sent_cards
         fresh = {key: title for key, title in documents.items() if key not in sent_cards}
         sent_cards.update(fresh)
+        shared, paths = shared_paths(hits)
         result = {
             "documents": documents | {other["id"]: other["title"]
                                       for hit in hits for other in hit["also_in"]},
-            "items": [compact(hit, len(queries) > 1) for hit in hits],
+            **({"paths": paths} if paths else {}),
+            "items": [compact(hit, len(queries) > 1, shared) for hit in hits],
             "experiences": await self.search_experiences(queries),
             "rule_cards": await self.rule_cards(fresh),
             "queries": queries,
