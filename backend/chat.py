@@ -22,7 +22,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.usage import RunUsage, UsageLimits
 from sqlalchemy import select, update
 
-from .agent import create_agent
+from .agent import create_agent, opening_search
 from .db import Conversation, now
 
 logger = logging.getLogger(__name__)
@@ -262,9 +262,10 @@ class ChatService:
 
         agent = self.agent_factory(self.settings, user.id, self.db)
         usage = RunUsage(requests=conversation.requests if answers else 0)
+        history = ModelMessagesTypeAdapter.validate_python(conversation.history)
+        # 历史以待执行的检索调用结尾时，运行先执行它再请求模型。
         result = await agent.run(
-            None if answers else prompt,
-            message_history=ModelMessagesTypeAdapter.validate_python(conversation.history),
+            None, message_history=history if answers else [*history, *opening_search(prompt)],
             deferred_tool_results=DeferredToolResults(calls=answers) if answers else None,
             event_stream_handler=events, usage=usage, usage_limits=UsageLimits(),
             conversation_id=conversation.id,

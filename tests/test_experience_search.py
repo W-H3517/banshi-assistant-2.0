@@ -11,7 +11,7 @@ from backend.agent import create_agent
 from backend.app import create_app
 from backend.config import Settings
 from backend.db import ExperienceChunk
-from tests.test_app import login, sse, tool
+from tests.test_app import login, sse
 from tests.test_experiences import review
 
 
@@ -90,9 +90,7 @@ def test_long_experience_mock_agent_sources(tmp_path):
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
-        if len(requests) == 1:
-            return tool("search_documents", {"queries": ["采购报销"]}, "search")
-        bundle = json.loads(body["messages"][-1]["content"])
+        bundle = json.loads(body["messages"][-1]["content"])  # 用用户原话的开头检索
         assert bundle["items"] and bundle["experiences"]
         item, = bundle["experiences"]
         assert item["partial"] and len(item["content"]) < len(content)
@@ -120,7 +118,7 @@ def test_long_experience_mock_agent_sources(tmp_path):
         assert any(s.get("kind") == "document" for s in sources)
         for secret in (author["id"], author["name"], "员工保密原文"):
             assert secret not in json.dumps(sources, ensure_ascii=False)
-            for request in requests[1:]:
+            for request in requests:
                 returns = [m for m in request["messages"] if m["role"] == "tool"]
                 assert secret not in json.dumps(returns, ensure_ascii=False)
         assert review(client, experience_id, action="withdraw").status_code == 200

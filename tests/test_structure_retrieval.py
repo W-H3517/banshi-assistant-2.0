@@ -161,11 +161,10 @@ def test_agent_search_and_sources(tmp_path):
     def handler(request):
         body = json.loads(request.content)
         requests.append(body)
-        if len(requests) == 1:
-            names = {t["function"]["name"] for t in body["tools"]}
-            assert names == {"ask_question", "search_documents", "query_table"}
-            assert "locate_document_structure" not in json.dumps(body["messages"])
-            return tool("search_documents", {"queries": ["酒店预算上限"]}, "search1")
+        names = {t["function"]["name"] for t in body["tools"]}
+        assert names == {"ask_question", "search_documents", "query_table"}
+        assert "locate_document_structure" not in json.dumps(body["messages"])
+        # 首次请求模型前已用用户原话检索过一次。
         previous = json.loads(body["messages"][-1]["content"])
         assert any("450" in i["content"] for i in previous["items"])
         assert "rule_cards" in previous
@@ -203,9 +202,7 @@ def test_search_rule_card_page_is_added_to_chat_sources(tmp_path):
     def handler(request):
         body = json.loads(request.content)
         requests.append(body)
-        if len(requests) == 1:
-            return tool("search_documents", {"queries": ["公务平台预订机票", "商业代理预订机票"]}, "search-rules")
-        result = json.loads(body["messages"][-1]["content"])
+        result = json.loads(body["messages"][-1]["content"])  # 用用户原话的开头检索
         assert result["items"]
         assert any("以本通知为准" in r["content"] for c in result["rule_cards"] for r in c["rules"])
         return sse({"role": "assistant", "content": "已检查规则卡。"})

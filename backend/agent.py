@@ -1,9 +1,10 @@
 import re
 from typing import Annotated
+from uuid import uuid4
 
 from pydantic import BeforeValidator, Field
 from pydantic_ai import Agent, CallDeferred, DeferredToolRequests, ModelRetry, RunContext
-from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
 
 from .config import Settings
 from .context import CompactHistory, compact_view
@@ -18,6 +19,7 @@ SearchQueries = Annotated[list[SearchText], Field(min_length=1, max_length=MAX_S
 
 INSTRUCTIONS = """你是部门办事助手。根据用户问题自主决定直接回答、问问题或查资料。
 可用工具为 ask_question（问问题）、search_documents（搜索正文）和 query_table（查表格）。不必每次调用工具。
+每轮用户提问后，系统已先用用户原话调用一次search_documents（看起来是你发出的第一次检索）。它只是起点：追问涉及前文没查过的环节（申请、审批、材料、时限、合同、验收、归档等）或结果不足时，必须换成具体查询补查，不能只拼前几轮的结果作答。
 每次模型响应最多调用一次search_documents，queries放1至4个查询。先查最直接相关的事项，核对结果后再补查仍缺依据的事项。
 至少一条查询保留用户问题里决定适用范围的具体条件，例如地区、类别、费用承担方或所涉费用组合。
 单查询最多六组命中，多个查询轮流合并去重，合计最多为查询数的五倍；不要把参考答案或臆测金额写入查询。
@@ -63,6 +65,15 @@ def check_answer(output):
         raise ModelRetry("回答里不能出现检索记录、node_id 等内部字段。需要依据就调用 search_documents "
                          "重新检索，再用 citation 链接直接回答用户。")
     return output
+
+
+def opening_search(prompt):
+    """新一轮提问的开头：用户原话作查询的一次检索，交给 Agent 运行时执行。
+
+    小模型在追问里常不检索、直接拼前几轮结果作答，所以每轮都先检索一次。"""
+    call = ToolCallPart("search_documents", {"queries": [prompt.strip()[:300]]},
+                        tool_call_id=f"opening-{uuid4().hex[:12]}")
+    return [ModelRequest(parts=[UserPromptPart(prompt)]), ModelResponse(parts=[call])]
 
 
 def cards_in_history(messages):

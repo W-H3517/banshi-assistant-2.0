@@ -28,6 +28,11 @@ MIN_SIMILARITY = 0.40
 # 按表格问答评测定的值：正确条目与第一组的差距最大为 0.116，取 0.15 留余量。
 KEEP_AT_LEAST = 3
 SIMILARITY_GAP = 0.15
+# 以冒号或问号结尾的命中是导语或问题（“具体如下：”“如何报销？”），要点在后文：
+# 附上同一文件紧随其后的阅读单元，累计到 FOLLOW_CHARS 字为止。
+LEAD_IN = re.compile(r"[：:？?]\s*$")
+FOLLOW_CHARS = 800
+FOLLOW_UNITS = 12
 LAST_LEVEL_MIN = 3  # 末级去掉标点后至少这么长，才与正文开头比较是否重复
 SHARED_PATH_MIN = 10  # 上级路径至少这么长才换成编号，短路径直接写出更易读
 
@@ -104,6 +109,8 @@ def compact(hit, multiple, shared):
     elif hit["kind"] == "table":
         # 整表片段已含全部行；信息卡只有表名、列和行标识，需用 query_table 查具体行。
         item["kind"] = "table" if hit["excerpt_complete"] else "table_card"
+    elif hit.get("followed"):
+        item["followed"] = True  # 正文后附有同一文件紧随其后的内容
     elif not hit["excerpt_complete"]:
         item["partial"] = True  # 只是所属段落的一部分，可按 node_id 补读
     if hit["boundary_status"] != "confirmed":
@@ -259,10 +266,56 @@ class Search:
                 hits[-1].update(big_table=True, table_id=node["table_id"], label=node["label"])
         # 表内筛行先用完整词（“办公用品”），筛不到再用细分词，避免碎片词误配“办公用房”。
         hits = cut_weak(hits)
+        hits = await self.attach_following(hits, outlines)
         await self.attach_table_rows(hits, [terms(query, precise=True), terms(query)])
         hits = merge_table_copies(hits)
         logger.info("正文检索 candidates=%d groups=%d", len(rows), len(hits))
         return hits
+
+    async def attach_following(self, hits, outlines):
+        """导语或问题式命中附上同一上级条目内的后文，章节变化处写出章节名；页码并入后文所在页。
+
+        后文已完整包含的其他命中不再单列；大表在后文里只有信息卡，其命中仍保留以附筛出的行。"""
+        targets = [hit for hit in hits if hit["kind"] not in ("table", "table_row")
+                   and LEAD_IN.search(hit["content"])]
+        if not targets:
+            return hits
+        covered = set()
+        async with self.db.sessions() as session:
+            for hit in targets:
+                outline = outlines[hit["id"]]
+                scope = outline.node(hit["node_id"])["parent_id"]
+                start = await session.scalar(select(Chunk.ordinal).where(Chunk.id == hit["chunk_id"]))
+                following = (await session.execute(
+                    select(Chunk.node_id, Chunk.content, Chunk.detail)
+                    .where(Chunk.document_id == hit["id"], Chunk.ordinal > start)
+                    .order_by(Chunk.ordinal).limit(FOLLOW_UNITS * 4))).all()
+                seen, whole, parts, pages, size = {hit["node_id"]}, set(), [], set(hit["pages"]), 0
+                chapter = hit["source"]["chapter"]
+                for node_id, content, detail in following:
+                    if node_id in seen:
+                        continue  # 同一阅读单元拆出的后续片段、表格的逐行片段
+                    if (size >= FOLLOW_CHARS or len(seen) > FOLLOW_UNITS
+                            or (scope and not outline.within(outline.node(node_id), scope))):
+                        break
+                    seen.add(node_id)
+                    text = detail.get("expanded", content)
+                    if (detail["kind"] not in ("table", "table_row") or "expanded" in detail
+                            or detail.get("table_whole")):
+                        whole.add(node_id)
+                    if detail["source"]["chapter"] != chapter:
+                        chapter = detail["source"]["chapter"]
+                        if chapter:
+                            text = chapter.split(" / ")[-1] + "\n" + text
+                    parts.append(text)
+                    pages.update(detail["pages"])
+                    size += len(text)
+                if parts:
+                    hit["content"] += "\n\n【后文】\n" + "\n\n".join(parts)
+                    hit["pages"] = sorted(pages)
+                    hit["followed"] = True
+                    covered.update(whole)
+        return [hit for hit in hits if hit.get("followed") or hit["node_id"] not in covered]
 
     def rank(self, query, rows):
         for row in rows:

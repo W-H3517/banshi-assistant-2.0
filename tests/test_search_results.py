@@ -137,9 +137,11 @@ def test_two_malformed_calls_recover_and_narration_moves_into_process(tmp_path):
         if len(requests) == 3:
             return call(json.dumps({"queries": ["差旅补助标准"]}), "我先查一下相关制度。")
         if len(requests) == 4:
-            # 第二次搜索命中同样的文件，规则卡不再重发。
+            # 每轮开头用原话的检索已附带规则卡，之后命中同样的文件不再重发。
+            opening = json.loads(requests[0]["messages"][-1]["content"])
+            assert opening["rule_cards"] and "rule_cards_sent_before" not in opening
             first = json.loads(requests[3]["messages"][-1]["content"])
-            assert first["rule_cards"] and "rule_cards_sent_before" not in first
+            assert first["rule_cards"] == [] and first["rule_cards_sent_before"]
             return tool("search_documents", {"queries": ["住宿限额"]}, "search-again")
         second = json.loads(requests[4]["messages"][-1]["content"])
         assert second["rule_cards"] == [] and second["rule_cards_sent_before"]
@@ -216,3 +218,21 @@ def test_shared_upper_paths_are_listed_once_and_repeated_last_level_is_dropped()
     assert [i.get("path") for i in items] == [
         "p1", "p1 / 5.报销要素", "p2 / （三）业务接待费", "第四章出差补助费", "第四章出差补助费", None,
         "第五章其他规定 / （三）"]
+
+
+def test_lead_in_hit_carries_following_text_within_its_parent(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client)
+        kb = client.app.state.db.knowledge
+        upload(client, "审批通知.pdf", make_pdf([(
+            "关于调整报销审批的通知\n各部门：为优化报销流程，对经费支出审批权限进行调整。具体如下：\n"
+            "一、调整金额\n1. 一次性支出不超过1万元的，由部门负责人审批。\n"
+            "2. 超过1万元的，由分管领导审批。")]))
+        hits = client.portal.call(kb.search, "经费支出审批权限调整")
+        lead = next(h for h in hits if "具体如下" in h["content"])
+        assert lead["content"].index("【后文】") < lead["content"].index("由部门负责人审批")
+        assert "一、调整金额" in lead["content"] and "由分管领导审批" in lead["content"]
+        # 后文已完整包含的命中不再单列。
+        assert all(h is lead or "由分管领导审批" not in h["content"] for h in hits)
+        item = client.portal.call(kb.search_bundle, ["经费支出审批权限调整"])["items"][0]
+        assert item.get("followed") is True

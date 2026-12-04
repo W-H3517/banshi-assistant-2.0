@@ -109,7 +109,8 @@ async def test_reservation_reads_latest_history_after_update(chat, monkeypatch):
             statements.append(statement.lstrip().split()[0])
 
     async def inspect_history(*args, **kwargs):
-        assert json.loads(ModelMessagesTypeAdapter.dump_json(kwargs["message_history"])) == history
+        sent = json.loads(ModelMessagesTypeAdapter.dump_json(kwargs["message_history"]))
+        assert sent[:-2] == history  # 末尾是本轮提问和开头的检索调用
         return await answer(*args, **kwargs)
 
     chat.service.agent_factory = lambda *args: SimpleNamespace(run=inspect_history)
@@ -398,6 +399,8 @@ async def test_search_fragments_reused_across_turns_while_in_context(chat):
     async def search(queries, *_):
         assert queries != ["并查"]
         await asyncio.sleep(0)
+        if queries[0].endswith("提问"):  # 每轮开头用原话的检索，这里不返回片段
+            return {"items": [], "documents": {}, "experiences": [], "rule_cards": []}
         items = [{"id": "doc", "node_id": f"node:{node}", "pages": [1],
                   "citation": "/api/documents/doc#page=1", "content": content}
                  for node, content in [(1, "固定片段"), (2, "续段" if queries == ["补查"] else "首段")]]
@@ -458,6 +461,8 @@ async def test_over_budget_history_is_compacted_only_in_requests(chat, monkeypat
     monkeypatch.setattr("backend.context.HISTORY_TOKEN_BUDGET", 0)
 
     async def search(queries, document_id, node_id, sent):
+        if queries[0].endswith("问"):  # 每轮开头用原话的检索，这里不返回片段
+            return {"items": [], "documents": {}, "experiences": [], "rule_cards": []}
         fresh = "doc" not in sent
         sent.add("doc")
         return {"items": [{"id": "doc", "node_id": "node:1", "pages": [1],
@@ -489,15 +494,17 @@ async def test_over_budget_history_is_compacted_only_in_requests(chat, monkeypat
             await wait(drain(stream))
     assert len(requests) == 4
     # 第二轮请求里，上一轮的检索记录留在工具返回里、去掉正文；助手回答只有回答本身。
+    # 每轮都以用户提问和用原话的检索开头。
     roles = [message["role"] for message in requests[2]]
-    assert roles[-5:] == ["user", "assistant", "tool", "assistant", "user"]
-    record = json.loads(requests[2][-3]["content"])
-    assert record["compacted"] and "固定片段" not in requests[2][-3]["content"]
-    assert requests[2][-2]["content"] == "第1轮回答"
+    assert roles[-9:] == ["user", "assistant", "tool", "assistant", "tool", "assistant",
+                          "user", "assistant", "tool"]
+    record = json.loads(requests[2][-5]["content"])
+    assert record["compacted"] and "固定片段" not in requests[2][-5]["content"]
+    assert requests[2][-4]["content"] == "第1轮回答"
     # 数据库保留原始历史。
     saved = await current(chat)
     kinds = [part["part_kind"] for message in saved.history for part in message["parts"]]
-    assert kinds.count("tool-return") == 2
+    assert kinds.count("tool-return") == 4
 
 
 async def test_answer_leaking_retrieval_record_is_regenerated(chat):
