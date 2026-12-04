@@ -53,8 +53,8 @@ def test_same_content_in_two_files_is_one_hit_and_rule_cards_are_sent_once(tmp_p
         login(client)
         kb = client.app.state.db.knowledge
         shared = "第一条 会议室借用须提前三个工作日登记。"
-        one = upload(client, "甲.pdf", make_pdf([f"甲办法\n{shared}\n本办法自发布之日起施行。"]))
-        two = upload(client, "乙.pdf", make_pdf([f"乙手册\n{shared}\n第二条 钥匙用后归还前台。"]))
+        one = upload(client, "甲办法.pdf", make_pdf([f"甲办法\n{shared}\n本办法自发布之日起施行。"]))
+        two = upload(client, "乙手册.pdf", make_pdf([f"乙手册\n{shared}\n第二条 钥匙用后归还前台。"]))
 
         hits = client.portal.call(kb.search, "会议室借用提前几天登记")
         same = [h for h in hits if "提前三个工作日" in h["content"]]

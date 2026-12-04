@@ -54,7 +54,7 @@ def test_cover_title_and_revision_are_not_search_chunks():
     c.save()
     embeddings = LocalEmbeddings(Settings().model_cache_dir)
     title, snapshot = prepare_document(output.getvalue(), 'handbook.pdf', embeddings, None)
-    assert title == '示例财务手册'
+    assert title == 'handbook'
     assert all(1 not in chunk['pages'] for chunk in snapshot['chunks'])
 
 

@@ -18,7 +18,8 @@ OCR_WARNINGS = ["扫描识别的日期、数字和印章可能有误；高分不
 
 def prepare_document(raw, filename, embeddings, ocr):
     parsed = parse_pdf(raw, ocr)
-    title = parsed["document_title"] or Path(filename).stem
+    # 文件标题取上传文件名：扫描件识别出的首行常是“研究院”等版头，不便辨认重复文件。
+    title = Path(filename).stem
     structure = build_structure(parsed["sections"], parsed["tables"], title, filename)
     chunks = build_chunks(structure, parsed["tables"], parsed["pages"], title, embeddings)
     if not chunks:

@@ -25,7 +25,7 @@ def test_native_context_is_embedded_and_titles_are_not_chunks():
     chunks = snapshot['chunks']
     assert len(chunks) == 2
     assert chunks[0]['pages'] == [1, 2]
-    assert chunks[0]['source'] == {'document_title': '报销办法', 'filename': '费用制度.pdf',
+    assert chunks[0]['source'] == {'document_title': '费用制度', 'filename': '费用制度.pdf',
                                   'chapter': '第一章总则', 'article': ''}
     assert chunks[1]['source']['chapter'] == '第二章特殊规定'
     assert chunks[1]['source']['article'] == ''

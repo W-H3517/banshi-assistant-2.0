@@ -82,8 +82,8 @@ def test_duplicate_labels_title_only_semantics_and_directory(app_client, monkeyp
     client = app_client
     kb = client.app.state.db.knowledge
     one = upload(client, make_pdf([("重名办法\n第一章 产假\n第一条 不得超过五日。\n"
-                                  "第二章 探亲\n第一条 不得超过三日。")]), "甲.pdf")
-    two = upload(client, make_pdf(["重名办法\n第一章 产假\n第一条 不得超过七日。"]), "乙.pdf")
+                                  "第二章 探亲\n第一条 不得超过三日。")]), "重名办法.pdf")
+    two = upload(client, make_pdf(["重名办法\n第一章 产假\n第一条 不得超过七日。"]), "重名办法.pdf")
     assert {d["id"] for d in client.get("/api/documents?q=重名办法").json()[:2]} == {one, two}
     found = client.portal.call(kb.locate, "重名办法")
     assert {n["id"] for n in found["items"]} == {one, two}
