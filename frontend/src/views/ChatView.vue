@@ -51,6 +51,11 @@ function processTitle(message: Message) {
   const parts = [documents && `${documents} 份制度`, count && `${count} 条经验`].filter(Boolean)
   return `${parts.length ? `查阅了 ${parts.join('、')}` : '检索过程'} · ${tools.length} 步`
 }
+/** 生成中的过程说明：模型调用工具前说的话，显示在过程区外，与正文区分；本轮结束后只留在各步骤里。 */
+function liveNote(message: Message, index: number) {
+  if (!chat.busy || index !== chat.messages.length - 1) return ''
+  return message.note || message.tools?.at(-1)?.note || ''
+}
 /** 一步工具调用的结果说明。 */
 function toolResult(tool: Tool) {
   const result = tool.result
@@ -156,6 +161,7 @@ onMounted(() => guard(() => experiences.refresh()))
                     </li>
                   </ol>
                 </details>
+                <p v-if="liveNote(message, index)" class="live-note">{{ liveNote(message, index) }}</p>
                 <Markdown
                   v-if="message.text" :text="message.text"
                   :available-document-ids="library.availableIds" :available-experience-ids="experiences.availableIds"
@@ -265,6 +271,8 @@ onMounted(() => guard(() => experiences.refresh()))
 .running { color: var(--text-3); }
 /* 模型调用工具前的说明：属于过程，比正文小、浅，左侧竖线与步骤内容区分。 */
 .process p.note { margin: 0 0 6px; padding-left: 8px; border-left: 2px solid var(--border-strong); font-size: var(--fs-xs); color: var(--text-3); white-space: pre-wrap; }
+/* 生成中正在进行的过程说明：样式同步骤里的说明，不当作回答。 */
+.live-note { margin: 0 0 14px; padding-left: 8px; border-left: 2px solid var(--border-strong); font-size: var(--fs-xs); line-height: 1.7; color: var(--text-3); white-space: pre-wrap; }
 
 /* 查阅资料默认折叠，只显示条数。 */
 .sources { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--border); }

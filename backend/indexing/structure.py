@@ -73,7 +73,8 @@ def source_path(by_id, node, body_heading_id=None):
 
 
 def build_structure(sections, tables, title, filename):
-    generation = uuid4().hex
+    # 8 位代次足以区分库内各次解析；代次列有唯一约束，碰撞时入库报错而不会误读。
+    generation = uuid4().hex[:8]
     nodes, units, by_id = [], [], {}
     tables = {table["id"]: table for table in tables}
     table_nodes = {}
