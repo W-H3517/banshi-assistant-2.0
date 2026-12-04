@@ -15,7 +15,8 @@ export interface Tool {
     title?: string; path?: string[]; pages?: number[]; experience?: string; answer?: string
   }
 }
-export interface Message { role: string; text: string; tools?: Tool[]; sources?: Source[] }
+/** note 只在生成中出现：模型开始调用工具时，已说的话从正文移到这里，工具步骤到达后再挂到该步上。 */
+export interface Message { role: string; text: string; tools?: Tool[]; sources?: Source[]; note?: string }
 export interface Question { id: string; question: string; options?: string[] | null }
 export interface Conversation { id: string; title: string; status: string; updated_at: string; transcript: Message[]; pending: Question[]; error: string }
 export interface Document { id: string; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number }
@@ -69,6 +70,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 /** 聊天 SSE 推送的事件；done 或 error 表示本轮结束。 */
 export type StreamEvent =
   | { type: 'delta'; text: string }
+  | { type: 'note'; text: string }
   | ({ type: 'tool' } & Tool)
   | ({ type: 'source' } & Source)
   | { type: 'error'; message: string }

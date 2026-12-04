@@ -165,6 +165,9 @@ def test_two_malformed_calls_recover_and_narration_moves_into_process(tmp_path):
         assert [t["note"] for t in message["tools"] if "note" in t] == ["我先查一下相关制度。"]
         assert '"text": "模拟标准为450元。"' in response.text
         assert '"note": "我先查一下相关制度。"' in response.text
+        # 模型一开始调用工具就通知前端把说明移出正文，早于工具步骤事件。
+        moved = response.text.index('{"type": "note", "text": "我先查一下相关制度。"}')
+        assert moved < response.text.index('"note": "我先查一下相关制度。"')
         assert saved["transcript"][-1]["sources"]
         for transport in clients:
             client.portal.call(transport.aclose)
