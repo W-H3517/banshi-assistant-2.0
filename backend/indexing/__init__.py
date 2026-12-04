@@ -24,6 +24,10 @@ def prepare_document(raw, filename, embeddings, ocr):
     if not chunks:
         raise InvalidPDF("PDF 中只有标题或空白内容，没有可建立索引的正文")
     ocr_pages = [page["number"] for page in parsed["pages"] if page["ocr"]]
+    blank_pages = [page["number"] for page in parsed["pages"] if page["ocr"] and not page["blocks"]]
+    warnings = OCR_WARNINGS if ocr_pages else []
+    if blank_pages:
+        warnings = [*warnings, f"第 {'、'.join(map(str, blank_pages))} 页为空白扫描页，未识别到文字，已跳过。"]
     return title, {
         "version": INDEX_VERSION,
         "generation": structure["generation"],
@@ -31,7 +35,7 @@ def prepare_document(raw, filename, embeddings, ocr):
                  "pages": [{key: page[key] for key in ("number", "width", "height")}
                            for page in parsed["pages"]],
                  "removed_line_count": len(parsed["removed_lines"]),
-                 "warnings": OCR_WARNINGS if ocr_pages else []},
+                 "warnings": warnings},
         "nodes": structure["nodes"],
         "units": [{**unit, "spans": [{key: span[key] for key in ("start", "end", "page")}
                                      for span in unit["spans"]]} for unit in structure["units"]],

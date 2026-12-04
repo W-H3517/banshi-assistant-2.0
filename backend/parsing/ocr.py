@@ -126,8 +126,9 @@ class LocalOCR:
             page.close()
         try:
             lines = self.recognize(image)
-            if not lines:
-                raise InvalidPDF(f"第 {number} 页未识别到文字，请核对扫描质量或移除空白扫描页")
+            if not lines:  # 双面扫描常见的空白背页：跳过该页，由索引元数据提示
+                logger.info("扫描页未识别到文字，按空白页跳过 page=%d", number)
+                return [], []
             sx, sy = (view[2] - view[0]) / image.width, (view[3] - view[1]) / image.height
             for line in lines:  # 先在像素坐标下识别表格，再统一换成 PDF 坐标
                 line["boxes"] = char_boxes(line["text"], line.pop("words"), 1, 1, (0, 0))

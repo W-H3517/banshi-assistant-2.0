@@ -11,10 +11,10 @@ from backend.app import create_app
 from backend.config import Settings
 from backend.db import Chunk, Document, DocumentIndex
 from backend.embeddings import LocalEmbeddings
-from backend.indexing import INDEX_VERSION
+from backend.indexing import INDEX_VERSION, prepare_document
 from backend.indexing.chunks import build_chunks
 from backend.indexing.structure import build_structure
-from backend.parsing import InvalidPDF, parse_pdf
+from backend.parsing import parse_pdf
 from backend.parsing.ocr import LocalOCR, OCRUnavailable, model_paths
 from tests.test_app import login
 
@@ -152,7 +152,7 @@ def test_ocr_failure_and_embedding_failure_leave_no_partial_data(tmp_path, monke
         before = client.get('/api/documents').json()
         monkeypatch.setattr(LocalOCR, 'recognize', lambda *args: [])
         response = client.post('/api/documents', files={'file': ('空白扫描.pdf', raw)})
-        assert response.status_code == 422 and '未识别到文字' in response.text
+        assert response.status_code == 422 and '空白内容' in response.text
         fake_recognizer(monkeypatch)
         def fail(*args):
             raise RuntimeError('embedding failure')
@@ -166,7 +166,10 @@ def test_ocr_failure_and_embedding_failure_leave_no_partial_data(tmp_path, monke
         client.portal.call(counts)
 
 
-def test_empty_scanned_page_is_not_silently_skipped(tmp_path, monkeypatch):
+def test_blank_scanned_pages_are_skipped_with_warning(tmp_path, monkeypatch):
     monkeypatch.setattr(LocalOCR, 'recognize', lambda *args: [])
-    with pytest.raises(InvalidPDF, match='第 1 页未识别到文字'):
-        parse_pdf(scanned_pdf(), LocalOCR(tmp_path))
+    embeddings = LocalEmbeddings(Settings().model_cache_dir)
+    _, snapshot = prepare_document(scanned_pdf(mixed=True), '混合.pdf', embeddings, LocalOCR(tmp_path))
+    assert snapshot['meta']['ocr_pages'] == [1, 2] and snapshot['blocks'][:2] == [[], []]
+    assert snapshot['meta']['warnings'][-1] == '第 1、2 页为空白扫描页，未识别到文字，已跳过。'
+    assert snapshot['chunks']

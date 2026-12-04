@@ -3,7 +3,8 @@ import vue from '@vitejs/plugin-vue'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
 export default defineConfig({
   plugins: [vue(), viteStaticCopy({ targets: ['cmaps', 'standard_fonts', 'wasm'].map(dir => ({
-    src: `node_modules/pdfjs-dist/${dir}/*`, dest: `pdfjs/${dir}`,
+    // 插件默认保留源目录层级；去掉前缀，让文件落在 pdfjs 请求的 /pdfjs/<dir>/ 下。
+    src: `node_modules/pdfjs-dist/${dir}/*`, dest: `pdfjs/${dir}`, rename: { stripBase: true },
   })) })],
   server: {
     proxy: {
