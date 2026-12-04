@@ -28,6 +28,7 @@ MIN_SIMILARITY = 0.40
 # 按表格问答评测定的值：正确条目与第一组的差距最大为 0.116，取 0.15 留余量。
 KEEP_AT_LEAST = 3
 SIMILARITY_GAP = 0.15
+LAST_LEVEL_MIN = 3  # 末级去掉标点后至少这么长，才与正文开头比较是否重复
 SHARED_PATH_MIN = 10  # 上级路径至少这么长才换成编号，短路径直接写出更易读
 
 
@@ -50,7 +51,9 @@ def source_levels(hit):
     if full and f"所属：{full}\n" in hit["content"]:
         return "", ""
     levels = full.split(" / ")
-    if full and (last := fingerprint(levels[-1])) and fingerprint(hit["content"]).startswith(last):
+    # 只看编号的短末级（如“（三）”剩“三”）会误配“三个月…”这类正文，不按重复处理。
+    last = fingerprint(levels[-1])
+    if len(last) >= LAST_LEVEL_MIN and fingerprint(hit["content"]).startswith(last):
         if article:
             article = " / ".join(article.split(" / ")[:-1])
         else:
@@ -79,7 +82,12 @@ def shared_paths(hits):
                 key = keys.setdefault(prefix, f"p{len(keys) + 1}")
                 rewritten[chapter] = " / ".join([key, *levels[depth:]])
                 break
-    return rewritten, {key: prefix for prefix, key in keys.items()}
+    # 共用路径之间也有包含关系时，较长的一条写成“p2 / （一）差旅费”，上级只出现一次。
+    paths = {}
+    for prefix, key in keys.items():
+        parent = max((other for other in keys if prefix.startswith(other + " / ")), key=len, default=None)
+        paths[key] = f"{keys[parent]}{prefix[len(parent):]}" if parent else prefix
+    return rewritten, paths
 
 
 def compact(hit, multiple, shared):
@@ -190,21 +198,28 @@ class Search:
             return []
         ranked, fused, similarity, lexical = await asyncio.to_thread(self.rank, query, rows)
         groups, owners, repeats = {}, {}, {}
+        # 内容相同的片段归入入库顺序最早的一份文件。两份的向量只差浮点误差，按相似度谁先谁后
+        # 随查询而变；固定归属后，同一段对话里多次命中也落在同一份文件上。
+        canonical = {}
+        for index in sorted(ranked):
+            canonical.setdefault(fingerprint(rows[index].content), index)
         for index in ranked:
             row = rows[index]
             if row.node_id in groups:
-                groups[row.node_id].append(row)
+                if row is not groups[row.node_id][0]:
+                    groups[row.node_id].append(row)
                 continue
             # 名额按候选位置计：内容相同的阅读单元（如两份文件收录同一张表）并入先命中的一条，
             # 也占一个位置，去重后不再用后面的候选补足。
             if row.node_id in repeats or len(groups) + len(repeats) >= MAX_RESULTS:
                 continue
             owner = owners.get(mark := fingerprint(row.content))
-            if owner:
+            if owner is None:
+                first = rows[canonical[mark]]
+                groups[first.node_id] = [first]
+                owner = owners[mark] = first.node_id
+            if owner != row.node_id:
                 repeats[row.node_id] = (owner, row)
-            else:
-                groups[row.node_id] = [row]
-                owners[mark] = row.node_id
         # 只为最终命中读取片段明细和所属文档的结构。
         shown = [group[0] for group in groups.values()] + [row for _, row in repeats.values()]
         async with self.db.sessions() as session:

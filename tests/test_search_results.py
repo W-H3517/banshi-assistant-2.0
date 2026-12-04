@@ -204,10 +204,12 @@ def test_shared_upper_paths_are_listed_once_and_repeated_last_level_is_dropped()
             path_hit("第一篇经费支出管理 / 一、购买商品及服务的支出 / （三）业务接待费", "", "扣除伙食补助"),
             path_hit("第四章出差补助费", "第二十二条", "第二十二条 出差补助费为伙食补助费和市内交通费。"),
             path_hit("第四章出差补助费", "", "另一段"),
-            path_hit("附件 1", "", "表格：标准表\n所属：附件 1\n列：类别", kind="table")]
+            path_hit("附件 1", "", "表格：标准表\n所属：附件 1\n列：类别", kind="table"),
+            path_hit("第五章其他规定", "（三）", "三个月内报销")]
     shared, paths = shared_paths(hits)
-    assert paths == {"p1": travel, "p2": "第一篇经费支出管理 / 一、购买商品及服务的支出"}
+    assert paths == {"p1": "p2 / （一）差旅费", "p2": "第一篇经费支出管理 / 一、购买商品及服务的支出"}
     items = [compact(hit, False, shared) for hit in hits]
-    # 末级“第二十二条”与正文开头相同而省略；短路径不编号；整表正文已写所属时不再带路径。
+    # 末级“第二十二条”与正文开头相同而省略，只有编号的“（三）”不算；短路径不编号；整表正文已写所属时不再带路径。
     assert [i.get("path") for i in items] == [
-        "p1", "p1 / 5.报销要素", "p2 / （三）业务接待费", "第四章出差补助费", "第四章出差补助费", None]
+        "p1", "p1 / 5.报销要素", "p2 / （三）业务接待费", "第四章出差补助费", "第四章出差补助费", None,
+        "第五章其他规定 / （三）"]
