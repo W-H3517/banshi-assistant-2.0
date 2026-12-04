@@ -14,7 +14,7 @@ from reportlab.pdfgen.canvas import Canvas
 from backend.agent import cards_in_history, create_agent
 from backend.app import create_app
 from backend.config import Settings
-from backend.knowledge.search import Search
+from backend.knowledge.search import Search, compact, shared_paths
 from tests.pdf_helpers import make_pdf
 from tests.test_app import login, sse, tool
 from tests.test_ocr import fake_recognizer
@@ -191,3 +191,28 @@ async def test_duplicates_across_queries_keep_their_slots():
     batch = await kb.search_bundle(["住宿", "订票"])
     assert [item["node_id"] for item in batch["items"]] == [
         "住宿:0", "住宿:1", "住宿:2", "订票:2", "住宿:3", "订票:3", "住宿:4", "订票:4"]
+
+
+def path_hit(chapter, article, content, kind="paragraph"):
+    return {"id": "doc", "node_id": "a1b2c3d4:1", "pages": [1], "citation": "/api/documents/doc#page=1",
+            "source": {"chapter": chapter, "article": article}, "content": content,
+            "article_id": None, "kind": kind, "excerpt_complete": True,
+            "boundary_status": "confirmed", "warnings": [], "also_in": []}
+
+
+def test_shared_upper_paths_are_listed_once_and_repeated_last_level_is_dropped():
+    travel = "第一篇经费支出管理 / 一、购买商品及服务的支出 / （一）差旅费"
+    hits = [path_hit(travel, "", "12.市内交通费每人每天80元"),
+            path_hit(travel, "5.报销要素", "表格：证明材料"),
+            path_hit("第一篇经费支出管理 / 一、购买商品及服务的支出 / （三）业务接待费", "", "扣除伙食补助"),
+            path_hit("第四章出差补助费", "第二十二条", "第二十二条 出差补助费为伙食补助费和市内交通费。"),
+            path_hit("第四章出差补助费", "", "另一段"),
+            path_hit("附件 1", "", "表格：标准表\n所属：附件 1\n列：类别", kind="table"),
+            path_hit("第五章其他规定", "（三）", "三个月内报销")]
+    shared, paths = shared_paths(hits)
+    assert paths == {"p1": "p2 / （一）差旅费", "p2": "第一篇经费支出管理 / 一、购买商品及服务的支出"}
+    items = [compact(hit, False, shared) for hit in hits]
+    # 末级“第二十二条”与正文开头相同而省略，只有编号的“（三）”不算；短路径不编号；整表正文已写所属时不再带路径。
+    assert [i.get("path") for i in items] == [
+        "p1", "p1 / 5.报销要素", "p2 / （三）业务接待费", "第四章出差补助费", "第四章出差补助费", None,
+        "第五章其他规定 / （三）"]

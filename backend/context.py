@@ -61,6 +61,14 @@ def is_search_return(part):
             and isinstance(part.content, dict))
 
 
+def full_path(path, paths):
+    """共用的上级路径在返回里只列一次（可嵌套，如 p1 = p2 / （一）差旅费），压缩后的出处列表写回全称。"""
+    head, _, rest = path.partition(" / ")
+    if head not in paths:
+        return path
+    return full_path(" / ".join(filter(None, (paths[head], rest))), paths)
+
+
 def describe(call, part, listed):
     """一次工具调用的出处条目；跳过的多余搜索返回 None。listed 是本轮已列出的出处，不重复列。"""
     args = call.args_as_dict() if call else {}
@@ -87,7 +95,7 @@ def describe(call, part, listed):
             if item.get("kind") in ("table", "table_card"):
                 fields.append("表格")
             if item.get("path"):
-                fields.append(item["path"])
+                fields.append(full_path(item["path"], content.get("paths", {})))
             fields += [f"node_id={item['node_id']}", f"citation={item['citation']}"]
             lines.append("   - " + " ".join(fields))
         for item in content.get("experiences", []):

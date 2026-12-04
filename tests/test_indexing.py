@@ -74,6 +74,9 @@ def test_preview_chunks_keep_page_mapping_and_model_budget():
     assert all(c["token_count"] <= 512 for c in result["chunks"])
     assert any("跨页补充限制" in c["content"] for c in result["chunks"])
     units = {u["id"]: u for u in result["units"]}
+    # 节点与阅读单元 ID 用 8 位代次前缀，如 1a2b3c4d:5、1a2b3c4d:u3。
+    assert len(result["generation"]) == 8
+    assert all(n["id"].startswith(result["generation"] + ":") for n in result["nodes"])
     for chunk in result["chunks"]:
         assert chunk["location_status"] == "complete"
         assert {r["page"] for r in chunk["regions"]} == set(chunk["pages"])
