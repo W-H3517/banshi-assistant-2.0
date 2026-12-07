@@ -90,7 +90,7 @@ async def main():
     print(f"  VLLM_CA_CERT  = {ca or '（未设置，使用系统默认信任库）'}"
           + ("" if ca is None else ("（文件存在）" if ca.exists() else "（文件不存在！）")))
     print(f"  VLLM_API_KEY  = {'已设置' if settings.api_key else '未设置！'}")
-    print(f"  思考模式      = {'开启' if settings.vllm_enable_thinking else '关闭'}")
+    print(f"  VLLM_REASONING_EFFORT = {settings.vllm_reasoning_effort or '（未设置，使用服务端默认值）'}")
     if not settings.api_key:
         print("\n失败 · 密钥问题：.env 中 VLLM_API_KEY 为空")
         return 1
@@ -106,7 +106,8 @@ async def main():
         return 1
     client = openai.AsyncOpenAI(base_url=settings.vllm_base_url, api_key=settings.api_key,
                                 http_client=http_client, max_retries=0)
-    extra_body = {"chat_template_kwargs": {"enable_thinking": settings.vllm_enable_thinking}}
+    effort = settings.vllm_reasoning_effort
+    extra_body = {"chat_template_kwargs": {"reasoning_effort": effort}} if effort else None
 
     async def models():
         names = [m.id async for m in client.models.list()]

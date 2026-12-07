@@ -62,9 +62,11 @@ def model_settings(settings, user_id):
         return {**common, "openai_reasoning_effort": "none"}
     if settings.provider == "vllm":
         # 超时由 vllm_http_client 的 VLLM_TIMEOUT 分阶段设定，这里不再用单一数值覆盖。
-        # 思考用 chat_template_kwargs 控制，不发 vLLM 不认的 reasoning_effort；服务端默认关闭。
-        return {"max_retries": 0, "extra_body": {
-            "chat_template_kwargs": {"enable_thinking": settings.vllm_enable_thinking}}}
+        # 思考强度默认不发送，用服务端默认值；配置了才经 chat_template_kwargs.reasoning_effort 传给模板。
+        result = {"max_retries": 0}
+        if settings.vllm_reasoning_effort is not None:
+            result["extra_body"] = {"chat_template_kwargs": {"reasoning_effort": settings.vllm_reasoning_effort}}
+        return result
     result = {**common, "openai_store": False}
     if settings.reasoning_effort is not None:
         result["openai_reasoning_effort"] = settings.reasoning_effort

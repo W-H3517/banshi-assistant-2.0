@@ -81,7 +81,7 @@ async def test_ollama_tool_roundtrip_uses_local_endpoint_without_thinking():
 
 
 def test_vllm_config_reads_key_and_endpoint(monkeypatch):
-    for name in ["MODEL_PROVIDER", "VLLM_API_KEY", "VLLM_MODEL", "VLLM_BASE_URL", "VLLM_CA_CERT", "VLLM_ENABLE_THINKING"]:
+    for name in ["MODEL_PROVIDER", "VLLM_API_KEY", "VLLM_MODEL", "VLLM_BASE_URL", "VLLM_CA_CERT", "VLLM_REASONING_EFFORT"]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("backend.config.dotenv_values", lambda *args, **kwargs: {
         "MODEL_PROVIDER": "vllm", "DEEPSEEK_API_KEY": "deepseek-test"})
@@ -89,18 +89,19 @@ def test_vllm_config_reads_key_and_endpoint(monkeypatch):
     assert settings.api_key == "" and not settings.model_ready
     assert settings.conversation_model == "vllm:qwen"
     assert settings.vllm_base_url == "https://10.8.58.66:8000/v1"
-    assert settings.vllm_ca_cert is None and not settings.vllm_enable_thinking
+    assert settings.vllm_ca_cert is None and settings.vllm_reasoning_effort is None
+    assert "extra_body" not in model_settings(settings, "user")
     monkeypatch.setenv("VLLM_API_KEY", "vllm-test")
     monkeypatch.setenv("VLLM_BASE_URL", "https://127.0.0.1:8000/v1")
     monkeypatch.setenv("VLLM_CA_CERT", "certs/vllm-ca.crt")
-    monkeypatch.setenv("VLLM_ENABLE_THINKING", "true")
+    monkeypatch.setenv("VLLM_REASONING_EFFORT", "high")
     settings = Settings.load()
     assert settings.api_key == "vllm-test" and settings.model_ready
     assert settings.vllm_base_url == "https://127.0.0.1:8000/v1"
     assert settings.vllm_ca_cert == ROOT / "certs/vllm-ca.crt"
-    assert model_settings(settings, "user")["extra_body"] == {"chat_template_kwargs": {"enable_thinking": True}}
-    monkeypatch.setenv("VLLM_ENABLE_THINKING", "yes")
-    with pytest.raises(ValueError, match="VLLM_ENABLE_THINKING"):
+    assert model_settings(settings, "user")["extra_body"] == {"chat_template_kwargs": {"reasoning_effort": "high"}}
+    monkeypatch.setenv("VLLM_REASONING_EFFORT", "medium")
+    with pytest.raises(ValueError, match="VLLM_REASONING_EFFORT"):
         Settings.load()
 
 
@@ -114,7 +115,7 @@ def test_vllm_client_trusts_only_given_ca_with_long_read_and_connect_retries(tmp
         vllm_http_client(tmp_path / "missing.crt")
 
 
-async def test_vllm_tool_roundtrip_sends_bearer_and_disables_thinking():
+async def test_vllm_tool_roundtrip_sends_bearer_and_uses_server_default_thinking():
     settings = Settings(provider="vllm", model="qwen", api_key="vllm-key")
     assert settings.vllm_base_url.startswith("https://")
     requests, calls = [], []
@@ -130,8 +131,7 @@ async def test_vllm_tool_roundtrip_sends_bearer_and_disables_thinking():
         body = json.loads(request.content)
         requests.append(body)
         assert body["model"] == "qwen"
-        assert body["chat_template_kwargs"] == {"enable_thinking": False}
-        assert "reasoning_effort" not in body and "thinking" not in body and "store" not in body
+        assert "chat_template_kwargs" not in body and "reasoning_effort" not in body and "thinking" not in body and "store" not in body
         assert all(t["function"].get("strict", False) is False for t in body["tools"])
         message = {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {
             "name": "search_documents", "arguments": json.dumps({"queries": ["住宿限额"]})}}]} if len(requests) == 1 else {

@@ -3,6 +3,7 @@ import json
 import logging
 from contextlib import suppress
 from copy import deepcopy
+from dataclasses import replace
 
 from fastapi import HTTPException
 from pydantic_ai import DeferredToolRequests, DeferredToolResults
@@ -11,11 +12,13 @@ from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     ModelMessagesTypeAdapter,
+    ModelResponse,
     PartDeltaEvent,
     PartStartEvent,
     RetryFeedbackPart,
     TextPart,
     TextPartDelta,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -26,6 +29,13 @@ from .agent import create_agent, opening_search
 from .db import Conversation, now
 
 logger = logging.getLogger(__name__)
+
+
+def without_thinking(messages):
+    """思考过程（vLLM 的 message.reasoning）只在本次运行内使用，不写进对话历史。"""
+    kept = [replace(message, parts=[part for part in message.parts if not isinstance(part, ThinkingPart)])
+            if isinstance(message, ModelResponse) else message for message in messages]
+    return ModelMessagesTypeAdapter.dump_python(kept, mode="json")
 
 
 async def owned(db, conversation_id, user_id):
@@ -284,7 +294,7 @@ class ChatService:
             assistant["text"] = result.output
         transcript.append(assistant)
         await self.save(conversation.id, {
-            "history": json.loads(result.all_messages_json()), "transcript": transcript,
+            "history": without_thinking(result.all_messages()), "transcript": transcript,
             "pending": pending, "status": "waiting" if pending else "idle", "error": "",
             "requests": usage.requests if pending else 0, "updated_at": now(),
             "title": prompt[:30] if conversation.title == "新对话" else conversation.title,
