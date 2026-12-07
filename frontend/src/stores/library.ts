@@ -7,6 +7,8 @@ export const useLibraryStore = defineStore('library', {
     documents: [] as Document[],
     /** 全部现存制度的 ID，用于判断历史引用是否已失效。 */
     availableIds: [] as string[],
+    /** 全部现存制度（不受搜索影响），用于统计目录里有什么。 */
+    all: [] as Document[],
     folders: [] as Folder[],
     search: '',
   }),
@@ -33,6 +35,7 @@ export const useLibraryStore = defineStore('library', {
         ? await api<Document[]>('/documents?q=' + encodeURIComponent(this.search))
         : all
       this.availableIds = all.map(doc => doc.id)
+      this.all = all
       this.folders = folders
       this.documents = documents
     },

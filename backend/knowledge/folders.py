@@ -1,6 +1,6 @@
 """资料库目录：新建、改名、移动、删除空目录，以及按上传文件夹的相对路径建目录。"""
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..db import Document, Folder, UploadItem
 
@@ -95,9 +95,11 @@ class Folders:
             folder = await session.get(Folder, folder_id)
             if folder is None:
                 raise LookupError("目录不存在")
-            if await session.scalar(select(Folder.id).where(Folder.parent_id == folder_id).limit(1)) \
-                    or await session.scalar(select(Document.id).where(Document.folder_id == folder_id).limit(1)):
-                raise FolderError("目录不为空，请先移走或删除其中的制度和下级目录")
+            dirs = await session.scalar(select(func.count()).where(Folder.parent_id == folder_id))
+            docs = await session.scalar(select(func.count()).where(Document.folder_id == folder_id))
+            if dirs or docs:
+                parts = "、".join(filter(None, (docs and f"{docs} 份制度", dirs and f"{dirs} 个下级目录")))
+                raise FolderError(f"目录下还有 {parts}，不能删除，请先移走或删除")
             if await session.scalar(select(UploadItem.id).where(
                     UploadItem.folder_id == folder_id, UploadItem.status.in_(ACTIVE_UPLOADS)).limit(1)):
                 raise FolderError("有文件正在上传到该目录，请等上传和解析结束后再删除")
