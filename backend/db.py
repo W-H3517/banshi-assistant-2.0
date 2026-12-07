@@ -4,7 +4,17 @@ import secrets
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import JSON, ForeignKey, LargeBinary, String, Text, event, select, update
+from sqlalchemy import (
+    JSON,
+    ForeignKey,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    event,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -49,9 +59,21 @@ class Login(Base):
     expires: Mapped[float]
 
 
+class Folder(Base):
+    """资料库目录；parent_id 为空表示在根目录下。同一目录下名称不重复（根目录由程序检查）。"""
+
+    __tablename__ = "folders"
+    __table_args__ = (UniqueConstraint("parent_id", "name"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("folders.id"), index=True)
+    name: Mapped[str]
+    created_at: Mapped[str] = mapped_column(default=now)
+
+
 class Document(Base):
     __tablename__ = "documents"
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    folder_id: Mapped[str | None] = mapped_column(ForeignKey("folders.id"), index=True)
     title: Mapped[str]
     filename: Mapped[str]
     sha256: Mapped[str] = mapped_column(String, unique=True)
@@ -61,6 +83,35 @@ class Document(Base):
     original: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
     created_at: Mapped[str] = mapped_column(default=now)
     uploaded_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+
+
+class UploadBatch(Base):
+    """一次批量上传；明细见 UploadItem。"""
+
+    __tablename__ = "upload_batches"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[str] = mapped_column(default=now)
+
+
+class UploadItem(Base):
+    """批量上传中的一份文件。
+
+    status：waiting 等待浏览器上传、queued 已收到待解析、parsing 解析中、done 已入库、
+    skipped 内容已在库中、failed 失败（message 为原因）。收到的原文件暂存在
+    data/app/uploads/<id>.pdf，入库或跳过后删除，失败的保留到重试或记录被清理。
+    folder_id、document_id 只作记录，不设外键：目录或文档删除后记录仍保留。
+    """
+
+    __tablename__ = "upload_items"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    batch_id: Mapped[str] = mapped_column(ForeignKey("upload_batches.id"), index=True)
+    ordinal: Mapped[int]
+    path: Mapped[str]
+    folder_id: Mapped[str | None]
+    status: Mapped[str] = mapped_column(default="waiting", index=True)
+    message: Mapped[str] = mapped_column(default="")
+    document_id: Mapped[str | None]
 
 
 class SeedImport(Base):

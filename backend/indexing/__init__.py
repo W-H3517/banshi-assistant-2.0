@@ -6,7 +6,7 @@
 
 from pathlib import Path
 
-from ..parsing import InvalidPDF, parse_pdf
+from ..parsing import MAX_PAGES, InvalidPDF, parse_pdf
 from .chunks import build_chunks
 from .rules import build_rule_card
 from .structure import build_structure
@@ -16,8 +16,8 @@ OCR_WARNINGS = ["扫描识别的日期、数字和印章可能有误；高分不
                 "扫描页按单栏恢复，扫描表格和多栏需核对原文；文字页保留表格网格。"]
 
 
-def prepare_document(raw, filename, embeddings, ocr):
-    parsed = parse_pdf(raw, ocr)
+def prepare_document(raw, filename, embeddings, ocr, max_pages=MAX_PAGES):
+    parsed = parse_pdf(raw, ocr, max_pages)
     # 文件标题取上传文件名：扫描件识别出的首行常是“研究院”等版头，不便辨认重复文件。
     title = Path(filename).stem
     structure = build_structure(parsed["sections"], parsed["tables"], title, filename)

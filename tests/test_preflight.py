@@ -8,10 +8,10 @@ from backend.indexing import INDEX_VERSION
 
 def database(path, rows):
     with sqlite3.connect(path) as db:
-        db.execute("create table documents (id text, title text)")
+        db.execute("create table documents (id text, folder_id text, title text)")
         db.execute("create table document_indexes (document_id text, version text)")
         for number, (title, version) in enumerate(rows):
-            db.execute("insert into documents values (?, ?)", (str(number), title))
+            db.execute("insert into documents values (?, null, ?)", (str(number), title))
             if version:
                 db.execute("insert into document_indexes values (?, ?)", (str(number), version))
 
@@ -25,10 +25,19 @@ def test_stale_indexes_list_files_and_reindex_command(tmp_path):
     assert "现行办法" not in problems[0] and preflight.REINDEX in problems[0]
 
 
+def test_database_before_folders_must_be_moved_away(tmp_path):
+    with sqlite3.connect(tmp_path / "banshi.sqlite3") as db:
+        db.execute("create table documents (id text, title text)")
+    problems = preflight.check_schema(tmp_path)
+    assert len(problems) == 1 and "旧版结构" in problems[0] and "banshi.sqlite3-wal" in problems[0]
+    assert preflight.check_index(tmp_path) == []
+
+
 def test_current_or_missing_database_passes(tmp_path):
+    assert preflight.check_schema(tmp_path) == []
     assert preflight.check_index(tmp_path) == []
     database(tmp_path / "banshi.sqlite3", [("现行办法", INDEX_VERSION)])
-    assert preflight.check_index(tmp_path) == []
+    assert preflight.check_index(tmp_path) == [] and preflight.check_schema(tmp_path) == []
 
 
 def test_missing_models_and_packages_and_busy_port(tmp_path, monkeypatch):

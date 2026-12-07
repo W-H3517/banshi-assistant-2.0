@@ -1,4 +1,4 @@
-"""启动前自检：依赖、本地模型、索引版本和端口。
+"""启动前自检：依赖、本地模型、数据库结构、索引版本和端口。
 
 任一项不通过就列出原因和处理命令并中止启动，避免带着缺失的模型或旧索引运行。
 """
@@ -45,6 +45,24 @@ def check_models(cache_dir):
     return problems
 
 
+def old_schema(database):
+    """运行库是目录功能之前的旧结构（制度表没有 folder_id）时返回 True。新结构不兼容旧库。"""
+    if not database.exists():
+        return False
+    with closing(sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True)) as db:
+        columns = {row[1] for row in db.execute("pragma table_info(documents)")}
+    return bool(columns) and "folder_id" not in columns
+
+
+def check_schema(data_dir):
+    database = data_dir / "banshi.sqlite3"
+    if not old_schema(database):
+        return []
+    return [(f"运行库 {database} 是旧版结构，与目录功能不兼容（已决定不迁移旧数据）。"
+            "请先停止后端，把 data/app 下的 banshi.sqlite3、banshi.sqlite3-wal、banshi.sqlite3-shm "
+            "移走备份或删除，再启动：程序会新建空库并导入三份模拟制度，账号恢复为默认演示账号。")]
+
+
 def stale_indexes(database):
     """运行库中没有索引或索引版本与当前程序不一致的文件：[(标题, 现有版本或 None)]。"""
     from .indexing import INDEX_VERSION
@@ -75,6 +93,8 @@ def stale_message(stale):
 
 
 def check_index(data_dir):
+    if old_schema(data_dir / "banshi.sqlite3"):
+        return []
     stale = stale_indexes(data_dir / "banshi.sqlite3")
     return [stale_message(stale)] if stale else []
 
@@ -94,4 +114,5 @@ def run(settings):
     problems = check_packages()
     if problems:
         return problems
-    return check_models(settings.model_cache_dir) + check_index(settings.data_dir) + check_port()
+    return (check_models(settings.model_cache_dir) + check_schema(settings.data_dir)
+            + check_index(settings.data_dir) + check_port())
