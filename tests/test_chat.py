@@ -37,7 +37,7 @@ async def answer(*args, **kwargs):
 
 @pytest.fixture
 async def chat(tmp_path):
-    settings = Settings(data_dir=tmp_path, api_key="test-key")
+    settings = Settings(data_dir=tmp_path, api_key="test-key", opening_search=True)
     db = Database(settings)
     await db.initialize()
     async with db.sessions.begin() as session:

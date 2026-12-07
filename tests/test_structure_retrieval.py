@@ -176,7 +176,7 @@ def test_agent_search_and_sources(tmp_path):
         model = OpenAIChatModel(settings.model, provider=DeepSeekProvider(api_key="test", http_client=transport))
         return create_agent(settings, user_id, db, model=model)
 
-    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test"), agent_factory=factory)) as client:
+    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test", opening_search=True), agent_factory=factory)) as client:
         login(client, "alice")
         conversation = client.post("/api/conversations").json()
         path = f"/api/conversations/{conversation['id']}"
@@ -213,7 +213,7 @@ def test_search_rule_card_page_is_added_to_chat_sources(tmp_path):
         model = OpenAIChatModel(settings.model, provider=DeepSeekProvider(api_key="test", http_client=transport))
         return create_agent(settings, user_id, db, model=model)
 
-    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test"), agent_factory=factory)) as client:
+    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test", opening_search=True), agent_factory=factory)) as client:
         login(client)
         doc = upload(client, make_pdf([
             "票务通知\n第一条 公务机票通过公务平台预订，不得通过商业代理预订。",
@@ -260,7 +260,7 @@ def test_invalid_search_arguments_retry_without_becoming_sources(tmp_path, argum
         model = OpenAIChatModel(settings.model, provider=DeepSeekProvider(api_key="test", http_client=transport))
         return create_agent(settings, user_id, db, model=model)
 
-    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test"), agent_factory=factory)) as client:
+    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test", opening_search=True), agent_factory=factory)) as client:
         login(client)
         conversation = client.post("/api/conversations").json()
         path = f"/api/conversations/{conversation['id']}"

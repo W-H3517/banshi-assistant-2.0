@@ -273,9 +273,15 @@ class ChatService:
         agent = self.agent_factory(self.settings, user.id, self.db)
         usage = RunUsage(requests=conversation.requests if answers else 0)
         history = ModelMessagesTypeAdapter.validate_python(conversation.history)
-        # 历史以待执行的检索调用结尾时，运行先执行它再请求模型。
+        # 开场检索开启时，历史以待执行的检索调用结尾，运行先执行它再请求模型。
+        if answers:
+            user_prompt, messages = None, history
+        elif self.settings.opening_search:
+            user_prompt, messages = None, [*history, *opening_search(prompt)]
+        else:
+            user_prompt, messages = prompt, history
         result = await agent.run(
-            None, message_history=history if answers else [*history, *opening_search(prompt)],
+            user_prompt, message_history=messages,
             deferred_tool_results=DeferredToolResults(calls=answers) if answers else None,
             event_stream_handler=events, usage=usage, usage_limits=UsageLimits(),
             conversation_id=conversation.id,

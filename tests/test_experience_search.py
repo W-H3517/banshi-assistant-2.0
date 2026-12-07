@@ -103,7 +103,7 @@ def test_long_experience_mock_agent_sources(tmp_path):
             api_key="test-key", http_client=http))
         return create_agent(settings, user_id, db, model=model)
 
-    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test-key"),
+    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test-key", opening_search=True),
                                agent_factory=factory)) as client:
         author = login(client)
         experience_id = submit(client)

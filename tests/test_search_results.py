@@ -153,7 +153,7 @@ def test_two_malformed_calls_recover_and_narration_moves_into_process(tmp_path):
         model = OpenAIChatModel(settings.model, provider=DeepSeekProvider(api_key="test", http_client=transport))
         return create_agent(settings, user_id, db, model=model)
 
-    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test"), agent_factory=factory)) as client:
+    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test", opening_search=True), agent_factory=factory)) as client:
         login(client, "alice")
         conversation = client.post("/api/conversations").json()
         path = f"/api/conversations/{conversation['id']}"

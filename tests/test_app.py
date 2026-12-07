@@ -213,7 +213,7 @@ def test_agent_tools_question_resume_and_failure(tmp_path, log_mode, capsys):
         ))
         return create_agent(settings, user_id, db, model=model)
 
-    settings = Settings(data_dir=tmp_path, api_key="test-key", log_mode=log_mode)
+    settings = Settings(data_dir=tmp_path, api_key="test-key", opening_search=True, log_mode=log_mode)
     with TestClient(create_app(settings, agent_factory=factory)) as client:
         user = login(client, "alice")
         conversation = client.post("/api/conversations").json()
@@ -302,7 +302,7 @@ def test_agent_tools_question_resume_and_failure(tmp_path, log_mode, capsys):
 
 
 async def test_stop_and_concurrent_turn_protect_history(tmp_path):
-    settings = Settings(data_dir=tmp_path, api_key="test-key")
+    settings = Settings(data_dir=tmp_path, api_key="test-key", opening_search=True)
     db = Database(settings)
     await db.initialize()
     entered = asyncio.Event()
@@ -373,3 +373,27 @@ def test_batch_upload_parses_files_one_by_one_and_reports_each(tmp_path):
         assert {result["items"][0]["document"]["id"], result["items"][4]["document"]["id"]} <= titles
         assert [b["id"] for b in client.get("/api/document-batches").json()] == [batch["id"]]
         assert client.get("/api/document-batches/missing").status_code == 404
+
+
+def test_turn_without_opening_search_sends_prompt_to_model(tmp_path):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return sse({"role": "assistant", "content": "直接回答"})
+
+    def factory(settings, user_id, db):
+        model = OpenAIChatModel(settings.model, provider=DeepSeekProvider(
+            api_key="test-key", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))))
+        return create_agent(settings, user_id, db, model=model)
+
+    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test-key"), agent_factory=factory)) as client:
+        login(client, "alice")
+        path = f"/api/conversations/{client.post('/api/conversations').json()['id']}"
+        response = client.post(path + "/turn", json={"prompt": "你好"})
+        assert '"type": "done"' in response.text, response.text
+    # 开场检索关闭：第一次请求就是用户提问，没有系统代发的检索，提示词也不再说已检索。
+    messages = requests[0]["messages"]
+    assert messages[-1] == {"role": "user", "content": "你好"}
+    assert not any(message.get("tool_calls") or message["role"] == "tool" for message in messages)
+    assert "原话" not in messages[0]["content"]

@@ -31,6 +31,7 @@ DEEPSEEK_MODEL=deepseek-flash
 #   VLLM_CA_CERT=certs/vllm-ca.crt（院内 CA 证书，不入库）
 #   可选 VLLM_REASONING_EFFORT=off|low|high|xhigh（留空使用服务端默认值）
 #   配好后运行 uv run --locked python scripts/check_llm.py 自检连通、密钥与工具调用
+# 可选 OPENING_SEARCH=on|off：每轮先用用户原话自动检索一次（默认 off，暂停中）
 ```
 
 缺少密钥、Ollama 未启动或未连 VPN 时，登录和知识库照常可用，只有聊天会提示未配置或调用失败。

@@ -22,6 +22,7 @@ class Settings:
     vllm_base_url: str = "https://10.8.58.66:8000/v1"
     vllm_ca_cert: Path | None = None
     vllm_reasoning_effort: str | None = None  # None 表示不发送，使用服务端默认值
+    opening_search: bool = False  # 每轮先用用户原话检索一次；暂停中，OPENING_SEARCH=on 开启
 
     @property
     def conversation_model(self):
@@ -47,11 +48,16 @@ class Settings:
         def value(name, default=""):
             return os.getenv(name, values.get(name) or default).strip()
 
+        opening = value("OPENING_SEARCH", "off").lower()
+        if opening not in ("on", "off"):
+            raise ValueError("OPENING_SEARCH 必须为 on 或 off")
+        opening_search = opening == "on"
         provider = value("MODEL_PROVIDER", "deepseek")
         if provider not in ("deepseek", "openai", "ollama", "vllm"):
             raise ValueError("MODEL_PROVIDER 必须为 deepseek、openai、ollama 或 vllm")
         if provider == "ollama":
             return cls(model=value("OLLAMA_MODEL", "qwen3.5:9b-q8_0"), provider=provider, log_mode=log_mode,
+                       opening_search=opening_search,
                        ollama_base_url=value("OLLAMA_BASE_URL", "http://localhost:11434/v1"))
         if provider == "vllm":
             vllm_effort = value("VLLM_REASONING_EFFORT").lower() or None
@@ -61,7 +67,7 @@ class Settings:
             return cls(api_key=value("VLLM_API_KEY"), model=value("VLLM_MODEL", "qwen"), provider=provider,
                        log_mode=log_mode, vllm_base_url=value("VLLM_BASE_URL", "https://10.8.58.66:8000/v1"),
                        vllm_ca_cert=ROOT / ca_cert if ca_cert else None,
-                       vllm_reasoning_effort=vllm_effort)
+                       vllm_reasoning_effort=vllm_effort, opening_search=opening_search)
         model = value("OPENAI_MODEL") if provider == "openai" else value("DEEPSEEK_MODEL", "deepseek-flash")
         if not model:
             raise ValueError("请设置OPENAI_MODEL为本次要测试且账号可用的模型")
@@ -75,5 +81,5 @@ class Settings:
         return cls(
             api_key=value("OPENAI_API_KEY" if provider == "openai" else "DEEPSEEK_API_KEY"),
             model=model, provider=provider, openai_api=openai_api, reasoning_effort=effort,
-            log_mode=log_mode,
+            log_mode=log_mode, opening_search=opening_search,
         )
