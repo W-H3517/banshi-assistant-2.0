@@ -19,7 +19,11 @@ export interface Tool {
 export interface Message { role: string; text: string; tools?: Tool[]; sources?: Source[]; note?: string }
 export interface Question { id: string; question: string; options?: string[] | null }
 export interface Conversation { id: string; title: string; status: string; updated_at: string; transcript: Message[]; pending: Question[]; error: string }
-export interface Document { id: string; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number }
+/** folder_id 为所在目录，null 表示根目录。 */
+export interface Document { id: string; folder_id: string | null; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number }
+
+/** 资料库目录；parent_id 为 null 表示在根目录下。 */
+export interface Folder { id: string; parent_id: string | null; name: string }
 
 /** 后端的错误说明：普通错误是一句话，字段校验错误是列表，取第一条的提示。 */
 function detailText(detail: unknown) {

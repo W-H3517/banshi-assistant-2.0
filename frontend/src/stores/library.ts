@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { api, type Document } from '../api'
+import { api, type Document, type Folder } from '../api'
 
 export const useLibraryStore = defineStore('library', {
   state: () => ({
@@ -7,15 +7,33 @@ export const useLibraryStore = defineStore('library', {
     documents: [] as Document[],
     /** 全部现存制度的 ID，用于判断历史引用是否已失效。 */
     availableIds: [] as string[],
+    folders: [] as Folder[],
     search: '',
   }),
+  getters: {
+    /** 目录 ID → 从根开始的完整路径，如“人事/考勤”。 */
+    paths(state) {
+      const byId = new Map(state.folders.map(folder => [folder.id, folder]))
+      const paths = new Map<string, string>()
+      const path = (id: string): string => {
+        if (!paths.has(id)) {
+          const folder = byId.get(id)!
+          paths.set(id, folder.parent_id ? `${path(folder.parent_id)}/${folder.name}` : folder.name)
+        }
+        return paths.get(id)!
+      }
+      for (const folder of state.folders) path(folder.id)
+      return paths
+    },
+  },
   actions: {
     async load() {
-      const all = await api<Document[]>('/documents')
+      const [all, folders] = await Promise.all([api<Document[]>('/documents'), api<Folder[]>('/folders')])
       const documents = this.search.trim()
         ? await api<Document[]>('/documents?q=' + encodeURIComponent(this.search))
         : all
       this.availableIds = all.map(doc => doc.id)
+      this.folders = folders
       this.documents = documents
     },
   },

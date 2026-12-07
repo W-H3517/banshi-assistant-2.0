@@ -5,6 +5,8 @@ from typing import Literal
 
 from dotenv import dotenv_values
 
+from .parsing.pages import MAX_PAGES
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -23,6 +25,7 @@ class Settings:
     vllm_ca_cert: Path | None = None
     vllm_reasoning_effort: str | None = None  # None 表示不发送，使用服务端默认值
     opening_search: bool = False  # 每轮先用用户原话检索一次；暂停中，OPENING_SEARCH=on 开启
+    upload_max_pages: int = 100  # 上传 PDF 的页数上限，UPLOAD_MAX_PAGES 设置，不超过解析硬上限 200
 
     @property
     def conversation_model(self):
@@ -52,12 +55,15 @@ class Settings:
         if opening not in ("on", "off"):
             raise ValueError("OPENING_SEARCH 必须为 on 或 off")
         opening_search = opening == "on"
+        max_pages = value("UPLOAD_MAX_PAGES", "100")
+        if not max_pages.isdigit() or not 1 <= int(max_pages) <= MAX_PAGES:
+            raise ValueError(f"UPLOAD_MAX_PAGES 必须为 1 至 {MAX_PAGES} 的整数")
+        common = {"log_mode": log_mode, "opening_search": opening_search, "upload_max_pages": int(max_pages)}
         provider = value("MODEL_PROVIDER", "deepseek")
         if provider not in ("deepseek", "openai", "ollama", "vllm"):
             raise ValueError("MODEL_PROVIDER 必须为 deepseek、openai、ollama 或 vllm")
         if provider == "ollama":
-            return cls(model=value("OLLAMA_MODEL", "qwen3.5:9b-q8_0"), provider=provider, log_mode=log_mode,
-                       opening_search=opening_search,
+            return cls(model=value("OLLAMA_MODEL", "qwen3.5:9b-q8_0"), provider=provider, **common,
                        ollama_base_url=value("OLLAMA_BASE_URL", "http://localhost:11434/v1"))
         if provider == "vllm":
             vllm_effort = value("VLLM_REASONING_EFFORT").lower() or None
@@ -65,9 +71,9 @@ class Settings:
                 raise ValueError("VLLM_REASONING_EFFORT 必须为 off、low、high、xhigh 或留空")
             ca_cert = value("VLLM_CA_CERT")
             return cls(api_key=value("VLLM_API_KEY"), model=value("VLLM_MODEL", "qwen"), provider=provider,
-                       log_mode=log_mode, vllm_base_url=value("VLLM_BASE_URL", "https://10.8.58.66:8000/v1"),
+                       vllm_base_url=value("VLLM_BASE_URL", "https://10.8.58.66:8000/v1"),
                        vllm_ca_cert=ROOT / ca_cert if ca_cert else None,
-                       vllm_reasoning_effort=vllm_effort, opening_search=opening_search)
+                       vllm_reasoning_effort=vllm_effort, **common)
         model = value("OPENAI_MODEL") if provider == "openai" else value("DEEPSEEK_MODEL", "deepseek-flash")
         if not model:
             raise ValueError("请设置OPENAI_MODEL为本次要测试且账号可用的模型")
@@ -81,5 +87,5 @@ class Settings:
         return cls(
             api_key=value("OPENAI_API_KEY" if provider == "openai" else "DEEPSEEK_API_KEY"),
             model=model, provider=provider, openai_api=openai_api, reasoning_effort=effort,
-            log_mode=log_mode, opening_search=opening_search,
+            **common,
         )

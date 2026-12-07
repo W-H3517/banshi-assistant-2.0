@@ -8,7 +8,17 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from ..config import ROOT
-from ..db import Chunk, Conversation, Document, DocumentIndex, SeedImport, User
+from ..db import (
+    Chunk,
+    Conversation,
+    Document,
+    DocumentIndex,
+    Folder,
+    SeedImport,
+    UploadBatch,
+    UploadItem,
+    User,
+)
 from ..indexing import INDEX_VERSION, prepare_document
 from ..preflight import stale_message
 from .outline import normalize_label
@@ -18,6 +28,10 @@ FIXTURES = ROOT / "data/fixtures"
 INDEX_COLUMNS = ("version", "generation", "meta", "nodes", "units", "tables", "blocks", "rules")
 CHUNK_COLUMNS = ("ordinal", "node_id", "content")
 DUPLICATE = "该 PDF 已在知识库中，无需重复上传"
+
+
+def duplicate_message(location):
+    return f"该 PDF 已在知识库中（{location}），无需重复上传"
 
 
 # 普通员工在切分预览里能看到的片段字段；其余为管理员诊断信息。
@@ -31,13 +45,13 @@ class DuplicateDocument(ValueError):
 
 def public_document(doc):
     return {key: getattr(doc, key) for key in (
-        "id", "title", "filename", "created_at", "preview", "page_count", "chunk_count",
+        "id", "folder_id", "title", "filename", "created_at", "preview", "page_count", "chunk_count",
     )}
 
 
-def new_document(title, filename, raw, snapshot, user_id):
+def new_document(title, filename, raw, snapshot, user_id, folder_id=None):
     return Document(
-        title=title, filename=filename, sha256=hashlib.sha256(raw).hexdigest(),
+        folder_id=folder_id, title=title, filename=filename, sha256=hashlib.sha256(raw).hexdigest(),
         page_count=len(snapshot["meta"]["pages"]), chunk_count=len(snapshot["chunks"]),
         preview=snapshot["chunks"][0]["content"][:160], original=raw, uploaded_by=user_id,
     )
@@ -45,9 +59,9 @@ def new_document(title, filename, raw, snapshot, user_id):
 
 class Library:
     async def prepare(self, filename, raw):
-        """解析并计算向量，不写库；失败时不留下任何半成品。"""
+        """解析并计算向量，不写库；失败时不留下任何半成品。页数超过上传上限的直接拒绝。"""
         title, snapshot = await asyncio.to_thread(
-            prepare_document, raw, filename, self.embeddings, self.ocr,
+            prepare_document, raw, filename, self.embeddings, self.ocr, self.max_pages,
         )
         vectors = await asyncio.to_thread(self.embeddings.passages, snapshot["chunks"])
         return title, snapshot, vectors
@@ -88,14 +102,18 @@ class Library:
                 session.add(SeedImport(sha256=digest))
                 await session.commit()
 
-    async def upload(self, filename, raw, user_id):
+    async def upload(self, filename, raw, user_id, folder_id=None):
+        """解析入库到 folder_id 目录（None 为根目录）；内容已在库中时报出已有位置。"""
         digest = hashlib.sha256(raw).hexdigest()
         async with self.upload_lock:
             async with self.db.sessions() as session:
-                if await session.scalar(select(Document.id).where(Document.sha256 == digest)):
-                    raise DuplicateDocument(DUPLICATE)
+                existing = await session.scalar(select(Document).where(Document.sha256 == digest))
+                if existing is not None:
+                    raise DuplicateDocument(duplicate_message(await self.location(session, existing)))
+                if folder_id is not None and await session.get(Folder, folder_id) is None:
+                    raise LookupError("目录不存在")
             title, snapshot, vectors = await self.prepare(filename, raw)
-            document = new_document(title, filename, raw, snapshot, user_id)
+            document = new_document(title, filename, raw, snapshot, user_id, folder_id)
             async with self.db.sessions() as session:
                 session.add(document)
                 try:
@@ -132,7 +150,8 @@ class Library:
             if len(prepared) != 3:
                 raise ValueError("初始模拟制度应为三份，重置已取消")
             async with self.db.sessions.begin() as session:
-                for model in (Conversation, Chunk, DocumentIndex, Document, SeedImport):
+                for model in (Conversation, Chunk, DocumentIndex, Document, Folder,
+                              UploadItem, UploadBatch, SeedImport):
                     await session.execute(delete(model))
                 for document, snapshot, vectors in prepared:
                     session.add(document)

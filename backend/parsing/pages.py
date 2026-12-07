@@ -94,8 +94,8 @@ def number_blocks(info):
                      or block["bbox"][3] > top + height * .9)
 
 
-def extract_pages(raw, ocr=None):
-    """只打开一次 PDF：校验、逐页判断文字/扫描并提取页面块。"""
+def extract_pages(raw, ocr=None, max_pages=MAX_PAGES):
+    """只打开一次 PDF：校验、逐页判断文字/扫描并提取页面块；max_pages 为上传配置的页数上限。"""
     if not raw.startswith(b"%PDF-"):
         raise InvalidPDF("文件不是有效的 PDF")
     pages, characters = [], 0
@@ -103,8 +103,8 @@ def extract_pages(raw, ocr=None):
         with pdfplumber.open(BytesIO(raw)) as pdf:
             if pdf.doc.encryption:
                 raise InvalidPDF(ENCRYPTED)
-            if not 1 <= len(pdf.pages) <= MAX_PAGES:
-                raise InvalidPDF(f"PDF 页数必须在 1 至 {MAX_PAGES} 页之间")
+            if not 1 <= len(pdf.pages) <= max_pages:
+                raise InvalidPDF(f"PDF 页数必须在 1 至 {max_pages} 页之间，本文件 {len(pdf.pages)} 页")
             for number, original in enumerate(pdf.pages, 1):
                 page = original.dedupe_chars()
                 text = (page.extract_text(x_tolerance=2) or "").strip()

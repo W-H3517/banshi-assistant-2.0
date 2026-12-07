@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -19,17 +19,10 @@ from .chat import ChatService, detail, owned
 from .config import ROOT, Settings
 from .db import Conversation, Database, Document, Login, User, check_password
 from .experiences import router as experience_router
-from .knowledge import KnowledgeBase, public_document
+from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
 from .parsing import MAX_FILE_BYTES
-from .uploads import (
-    MAX_BATCH_FILES,
-    UploadQueue,
-    check_file,
-    clean_name,
-    public_batch,
-    upload_failure,
-)
+from .uploads import MAX_BATCH_FILES, UploadQueue, check_file, clean_name, upload_failure
 
 UserDep = Annotated[User, Depends(current_user)]
 
@@ -37,6 +30,22 @@ UserDep = Annotated[User, Depends(current_user)]
 class Credentials(BaseModel):
     username: str = Field(max_length=80)
     password: str = Field(max_length=200)
+
+
+class FolderBody(BaseModel):
+    name: str = Field(max_length=200)
+    parent_id: str | None = None
+
+
+class DocumentMove(BaseModel):
+    folder_id: str | None = None
+
+
+class BatchBody(BaseModel):
+    """folder_id 为放入的目录（None 为根目录）；paths 为所选文件在文件夹中的相对路径。"""
+
+    folder_id: str | None = None
+    paths: list[str] = Field(max_length=MAX_BATCH_FILES)
 
 
 class Turn(BaseModel):
@@ -47,6 +56,16 @@ class Turn(BaseModel):
 def require_admin(user, action):
     if user.role != "admin":
         raise HTTPException(403, f"仅管理员可以{action}")
+
+
+async def folder_call(operation):
+    """目录相关操作的错误转为 HTTP：不存在 404，名称、重名、非空等 422。"""
+    try:
+        return await operation
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except FolderError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 def create_app(settings=None, *, agent_factory=create_agent):
@@ -64,7 +83,8 @@ def create_app(settings=None, *, agent_factory=create_agent):
             await db.knowledge.seed()
             await db.knowledge.backfill_experiences()
             app.state.chat = ChatService(db, settings, agent_factory, logs.instrumentation)
-            app.state.uploads = UploadQueue(db.knowledge)
+            app.state.uploads = UploadQueue(db.knowledge, settings.data_dir)
+            await app.state.uploads.start()
             try:
                 yield
             finally:
@@ -131,18 +151,53 @@ def create_app(settings=None, *, agent_factory=create_agent):
     async def reset_demo(user: UserDep):
         require_admin(user, "重置测试数据")
         chat = app.state.chat
-        app.state.uploads.cancel_pending("测试数据已重置，该文件未解析")
         async with chat.lifecycle_lock:
             for task in list(chat.tasks.values()):
                 await chat.cancel(task)
             try:
-                return await app.state.db.knowledge.reset_demo(user.id)
+                result = await app.state.db.knowledge.reset_demo(user.id)
             except Exception:
                 logging.getLogger(__name__).exception("测试数据重置失败")
                 raise HTTPException(503, "重置失败，原有制度和聊天记录未清空") from None
+        await app.state.uploads.clear()
+        return result
+
+    @app.get("/api/upload-settings")
+    async def upload_settings(user: UserDep):
+        """上传前在浏览器里预检用的上限，与后端解析时的检查一致。"""
+        require_admin(user, "上传制度")
+        return {"max_pages": settings.upload_max_pages, "max_file_bytes": MAX_FILE_BYTES,
+                "max_batch_files": MAX_BATCH_FILES}
+
+    @app.get("/api/folders")
+    async def folders(user: UserDep):
+        return await app.state.db.knowledge.folders()
+
+    @app.post("/api/folders", status_code=201)
+    async def create_folder(body: FolderBody, user: UserDep):
+        require_admin(user, "管理目录")
+        return await folder_call(app.state.db.knowledge.create_folder(body.name, body.parent_id))
+
+    @app.patch("/api/folders/{folder_id}")
+    async def update_folder(folder_id: str, body: FolderBody, user: UserDep):
+        """改名或移动：name 为新名称，parent_id 为移入的上级目录（None 为根目录）。"""
+        require_admin(user, "管理目录")
+        return await folder_call(app.state.db.knowledge.update_folder(folder_id, body.name, body.parent_id))
+
+    @app.delete("/api/folders/{folder_id}")
+    async def delete_folder(folder_id: str, user: UserDep):
+        require_admin(user, "管理目录")
+        await folder_call(app.state.db.knowledge.delete_folder(folder_id))
+        return {"ok": True}
+
+    @app.patch("/api/documents/{document_id}")
+    async def move_document(document_id: str, body: DocumentMove, user: UserDep):
+        require_admin(user, "移动制度")
+        await folder_call(app.state.db.knowledge.move_document(document_id, body.folder_id))
+        return {"ok": True}
 
     @app.post("/api/documents", status_code=201)
-    async def upload(file: UploadFile, user: UserDep):
+    async def upload(file: UploadFile, user: UserDep, folder_id: Annotated[str | None, Form()] = None):
         require_admin(user, "上传制度")
         filename = clean_name(file.filename)
         raw = await file.read(MAX_FILE_BYTES + 1)
@@ -150,33 +205,50 @@ def create_app(settings=None, *, agent_factory=create_agent):
         if failure:
             raise HTTPException(*failure)
         try:
-            return await app.state.db.knowledge.upload(filename, raw, user.id)
+            return await app.state.db.knowledge.upload(filename, raw, user.id, folder_id or None)
         except Exception as exc:  # noqa: BLE001 - 统一转换为上传失败说明
             raise HTTPException(*upload_failure(exc)) from None
 
-    @app.post("/api/document-batches", status_code=202)
-    async def upload_batch(files: list[UploadFile], user: UserDep):
-        """批量上传：立即返回批次，后台逐份解析；用 GET 批次查看每份结果。"""
+    @app.post("/api/document-batches", status_code=201)
+    async def create_batch(body: BatchBody, user: UserDep):
+        """登记要上传的文件清单并建好目录；之后逐份 PUT 文件，后台逐份解析。"""
         require_admin(user, "上传制度")
-        if len(files) > MAX_BATCH_FILES:
-            raise HTTPException(422, f"一次最多上传 {MAX_BATCH_FILES} 份 PDF")
-        received = [(clean_name(file.filename), await file.read(MAX_FILE_BYTES + 1))
-                    for file in files]
-        return public_batch(app.state.uploads.submit(received, user.id))
+        try:
+            return await app.state.uploads.create(user.id, body.folder_id, body.paths)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.put("/api/document-batches/{batch_id}/items/{item_id}")
+    async def upload_batch_file(batch_id: str, item_id: str, file: UploadFile, user: UserDep):
+        require_admin(user, "上传制度")
+        raw = await file.read(MAX_FILE_BYTES + 1)
+        try:
+            return await app.state.uploads.receive(batch_id, item_id, raw)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.post("/api/document-batches/{batch_id}/retry")
+    async def retry_batch(batch_id: str, user: UserDep):
+        require_admin(user, "上传制度")
+        return {"count": await app.state.uploads.retry(batch_id)}
 
     @app.get("/api/document-batches")
     async def upload_batches(user: UserDep):
         """最近的批量上传记录，新的在前。"""
         require_admin(user, "查看上传记录")
-        return [public_batch(batch) for batch in reversed(app.state.uploads.batches.values())]
+        return await app.state.uploads.batches()
 
     @app.get("/api/document-batches/{batch_id}")
     async def upload_batch_status(batch_id: str, user: UserDep):
         require_admin(user, "查看上传记录")
-        batch = app.state.uploads.batches.get(batch_id)
+        batch = await app.state.uploads.batch(batch_id)
         if batch is None:
-            raise HTTPException(404, "上传记录不存在，服务重启后记录会清空")
-        return public_batch(batch)
+            raise HTTPException(404, "上传记录不存在")
+        return batch
 
     @app.delete("/api/documents/{document_id}")
     async def delete_document(document_id: str, user: UserDep):

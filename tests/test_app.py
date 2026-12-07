@@ -334,45 +334,94 @@ async def test_stop_and_concurrent_turn_protect_history(tmp_path):
     await db.engine.dispose()
 
 
-def test_batch_upload_parses_files_one_by_one_and_reports_each(tmp_path):
+def wait_uploads(client):
+    async def wait():
+        uploads = client.app.state.uploads
+        while not uploads.pending.empty() or any(
+                b["parsing"] for b in await uploads.batches()):
+            await asyncio.sleep(0.05)
+    client.portal.call(wait)
+
+
+def test_folder_batch_builds_tree_parses_each_and_survives_restart(tmp_path):
     settings = Settings(data_dir=tmp_path)
     with TestClient(create_app(settings)) as client:
         login(client, "alice")
-        assert client.post("/api/document-batches", files=[
-            ("files", ("a.pdf", make_pdf(["甲"]), "application/pdf"))]).status_code == 403
+        assert client.post("/api/document-batches", json={"paths": ["a.pdf"]}).status_code == 403
         assert client.get("/api/document-batches").status_code == 403
+        assert client.post("/api/folders", json={"name": "人事"}).status_code == 403
         login(client)
+        assert client.get("/api/upload-settings").json()["max_pages"] == 100
+        target = client.post("/api/folders", json={"name": "制度库"}).json()
         good = make_pdf(["批量制度甲\n\n一、差旅住宿须凭发票报销。"])
-        batch = client.post("/api/document-batches", files=[
-            ("files", ("甲.pdf", good, "application/pdf")),
-            ("files", ("重复.pdf", good, "application/pdf")),
-            ("files", ("损坏.pdf", b"not a pdf", "application/pdf")),
-            ("files", ("说明.docx", b"x", "application/octet-stream")),
-            ("files", ("乙.pdf", make_pdf(["批量制度乙\n\n二、会议费按标准列支。"]),
-                       "application/pdf")),
-        ])
-        assert batch.status_code == 202
+        paths = ["汇编/人事/考勤/甲.pdf", "汇编/人事/重复.pdf", "汇编/损坏.pdf",
+                 "汇编/说明.docx", "汇编/财务/乙.pdf", "汇编/未上传.pdf"]
+        batch = client.post("/api/document-batches", json={"folder_id": target["id"], "paths": paths})
+        assert batch.status_code == 201
         batch = batch.json()
-        assert batch["total"] == 5
-        assert batch["items"][3] == {"filename": "说明.docx", "status": "failed",
-                                     "message": "请上传 .pdf 制度文件", "document": None}
-
-        async def wait():
-            while not client.app.state.uploads.pending.empty() or any(
-                    item["status"] == "parsing"
-                    for item in client.app.state.uploads.batches[batch["id"]]["items"]):
-                await asyncio.sleep(0.05)
-        client.portal.call(wait)
+        assert [item["status"] for item in batch["items"]] == [
+            "waiting", "waiting", "waiting", "failed", "waiting", "waiting"]
+        folders = {f["name"]: f for f in client.get("/api/folders").json()}
+        assert folders["汇编"]["parent_id"] == target["id"]
+        assert folders["考勤"]["parent_id"] == folders["人事"]["id"]
+        assert folders["财务"]["parent_id"] == folders["汇编"]["id"]
+        url = f"/api/document-batches/{batch['id']}/items/"
+        files = [good, good, b"not a pdf", None, make_pdf(["批量制度乙\n\n二、会议费按标准列支。"])]
+        for item, raw in zip(batch["items"], files, strict=False):
+            if raw is not None:
+                assert client.put(url + item["id"], files={"file": ("x.pdf", raw)}).status_code == 200
+        assert client.put(url + batch["items"][0]["id"], files={"file": ("x.pdf", good)}).status_code == 409
+        wait_uploads(client)
         result = client.get(f"/api/document-batches/{batch['id']}").json()
-        assert result["finished"] and (result["done"], result["failed"]) == (2, 3)
         assert [item["status"] for item in result["items"]] == [
-            "done", "failed", "failed", "failed", "done"]
-        assert result["items"][1]["message"] == "该 PDF 已在知识库中，无需重复上传"
+            "done", "skipped", "failed", "failed", "done", "waiting"]
+        assert result["items"][1]["message"] == "该 PDF 已在知识库中（制度库/汇编/人事/考勤/甲），无需重复上传"
         assert result["items"][2]["message"] == "文件不是有效的 PDF"
-        titles = {doc["id"] for doc in client.get("/api/documents").json()}
-        assert {result["items"][0]["document"]["id"], result["items"][4]["document"]["id"]} <= titles
+        documents = {doc["id"]: doc for doc in client.get("/api/documents").json()}
+        assert documents[result["items"][0]["document_id"]]["folder_id"] == folders["考勤"]["id"]
+        assert documents[result["items"][4]["document_id"]]["folder_id"] == folders["财务"]["id"]
+        assert (tmp_path / "uploads" / f"{result['items'][2]['id']}.pdf").exists()
+        assert not (tmp_path / "uploads" / f"{result['items'][0]['id']}.pdf").exists()
+        assert client.post(f"/api/document-batches/{batch['id']}/retry").json() == {"count": 1}
+        wait_uploads(client)
+        assert client.delete(f"/api/folders/{folders['汇编']['id']}").status_code == 422
+    with TestClient(create_app(settings)) as client:
+        login(client)
+        result = client.get(f"/api/document-batches/{batch['id']}").json()
+        assert result["items"][5] == {**result["items"][5], "status": "failed",
+                                      "message": "上传中断，服务器没有收到文件，请重新选择文件夹上传"}
         assert [b["id"] for b in client.get("/api/document-batches").json()] == [batch["id"]]
         assert client.get("/api/document-batches/missing").status_code == 404
+
+
+def test_folders_rename_move_and_delete_rules(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client)
+        a = client.post("/api/folders", json={"name": " 人事 "}).json()
+        assert a["name"] == "人事"
+        assert client.post("/api/folders", json={"name": "人事"}).status_code == 422
+        assert client.post("/api/folders", json={"name": "a/b"}).status_code == 422
+        b = client.post("/api/folders", json={"name": "考勤", "parent_id": a["id"]}).json()
+        assert client.patch(f"/api/folders/{a['id']}", json={"name": "人事", "parent_id": b["id"]}).status_code == 422
+        assert client.patch(f"/api/folders/{b['id']}", json={"name": "假期"}).json() == {
+            "id": b["id"], "parent_id": None, "name": "假期"}
+        doc = client.get("/api/documents").json()[0]
+        assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": b["id"]}).status_code == 200
+        assert client.get(f"/api/documents/{doc['id']}").json()["folder_id"] == b["id"]
+        assert client.delete(f"/api/folders/{b['id']}").status_code == 422
+        assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": None}).status_code == 200
+        assert client.delete(f"/api/folders/{b['id']}").status_code == 200
+        assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": "missing"}).status_code == 404
+        uploaded = client.post("/api/documents", data={"folder_id": a["id"]}, files={
+            "file": ("单份.pdf", make_pdf(["单份制度\n\n一、按目录上传。"]), "application/pdf")}).json()
+        assert uploaded["folder_id"] == a["id"]
+        login(client, "alice")
+        assert [f["name"] for f in client.get("/api/folders").json()] == ["人事"]
+        assert client.delete(f"/api/folders/{a['id']}").status_code == 403
+        login(client)
+        assert client.post("/api/admin/reset-demo").status_code == 200
+        assert client.get("/api/folders").json() == []
+        assert client.get("/api/document-batches").json() == []
 
 
 def test_turn_without_opening_search_sends_prompt_to_model(tmp_path):
@@ -397,3 +446,12 @@ def test_turn_without_opening_search_sends_prompt_to_model(tmp_path):
     assert messages[-1] == {"role": "user", "content": "你好"}
     assert not any(message.get("tool_calls") or message["role"] == "tool" for message in messages)
     assert "原话" not in messages[0]["content"]
+
+
+def test_upload_rejects_pdf_over_configured_page_limit(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path, upload_max_pages=1))) as client:
+        login(client)
+        response = client.post("/api/documents", files={
+            "file": ("两页.pdf", make_pdf(["两页制度\n\n第一页。", "第二页。"]), "application/pdf")})
+        assert response.status_code == 422
+        assert response.json()["detail"] == "PDF 页数必须在 1 至 1 页之间，本文件 2 页"

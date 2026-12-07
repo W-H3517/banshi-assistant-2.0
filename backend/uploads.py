@@ -1,22 +1,25 @@
-"""制度批量上传：一次提交多份 PDF，后台逐份解析入库，记录每份的结果。
+"""制度批量上传：先登记清单，浏览器再逐份上传，后台逐份解析入库。
 
-批次只保存在内存中：服务重启后记录清空，尚未解析的文件不会入库，需要重新上传。
+批次和每份的状态存在数据库里；收到的原文件暂存在 data/app/uploads/，入库后删除。
+服务重启后，已收到但没解析完的文件继续解析，还没收到的记为上传中断。
 """
 
 import asyncio
 import logging
-from collections import OrderedDict
-from pathlib import Path
-from uuid import uuid4
+from pathlib import PurePosixPath
 
-from .db import now
+from sqlalchemy import delete, select, update
+
+from .db import UploadBatch, UploadItem
 from .knowledge import DuplicateDocument
+from .knowledge.folders import require_folder
 from .parsing import MAX_FILE_BYTES, InvalidPDF
 from .parsing.ocr import OCRUnavailable
 
 logger = logging.getLogger(__name__)
-MAX_BATCH_FILES = 50
+MAX_BATCH_FILES = 500
 KEEP_BATCHES = 20
+INTERRUPTED = "上传中断，服务器没有收到文件，请重新选择文件夹上传"
 
 
 def upload_failure(exc):
@@ -27,6 +30,8 @@ def upload_failure(exc):
         return 422, str(exc)
     if isinstance(exc, OCRUnavailable):
         return 503, f"{exc}；文件未入库"
+    if isinstance(exc, LookupError):
+        return 404, str(exc)
     logger.error("PDF 索引失败，上传未提交", exc_info=exc)
     return 503, "PDF 解析或索引失败，文件未入库，请稍后重试"
 
@@ -41,58 +46,178 @@ def check_file(filename, raw):
 
 
 def clean_name(name):
-    return Path((name or "").replace("\\", "/")).name
+    return PurePosixPath((name or "").replace("\\", "/")).name
+
+
+def split_path(path):
+    """浏览器给出的相对路径 → (各级目录名, 文件名)；去掉空段和 . 段，拒绝 ..。"""
+    parts = [part.strip() for part in (path or "").replace("\\", "/").split("/")]
+    parts = [part for part in parts if part and part != "."]
+    if not parts or ".." in parts:
+        raise ValueError(f"文件路径不合法：{path}")
+    return parts[:-1], parts[-1]
+
+
+def public_item(item):
+    return {key: getattr(item, key) for key in ("id", "path", "status", "message", "document_id")}
+
+
+def public_batch(batch, items):
+    counts = {status: sum(item.status == status for item in items)
+              for status in ("waiting", "queued", "parsing", "done", "skipped", "failed")}
+    return {"id": batch.id, "created_at": batch.created_at, "items": [public_item(i) for i in items],
+            **counts, "total": len(items), "finished": counts["queued"] + counts["parsing"] == 0}
 
 
 class UploadQueue:
-    def __init__(self, knowledge):
+    def __init__(self, knowledge, data_dir):
         self.knowledge = knowledge
-        self.batches = OrderedDict()
+        self.db = knowledge.db
+        self.files = data_dir / "uploads"
+        self.files.mkdir(parents=True, exist_ok=True)
         self.pending = asyncio.Queue()
+        self.worker = None
+
+    def file(self, item_id):
+        return self.files / f"{item_id}.pdf"
+
+    async def start(self):
+        """重启后：解析中断的重新排队，浏览器还没传上来的记为中断。"""
+        async with self.db.sessions.begin() as session:
+            await session.execute(update(UploadItem).where(UploadItem.status == "waiting")
+                                  .values(status="failed", message=INTERRUPTED))
+            await session.execute(update(UploadItem).where(UploadItem.status == "parsing")
+                                  .values(status="queued"))
+            queued = await session.scalars(
+                select(UploadItem.id).join(UploadBatch).where(UploadItem.status == "queued")
+                .order_by(UploadBatch.created_at, UploadItem.ordinal))
+            queued = list(queued)
+        for item_id in queued:
+            self.pending.put_nowait(item_id)
         self.worker = asyncio.create_task(self.run())
 
     async def close(self):
         self.worker.cancel()
         await asyncio.gather(self.worker, return_exceptions=True)
 
-    def submit(self, files, user_id):
-        """files 为 (文件名, 内容) 列表；校验不通过的直接记为失败，其余排队解析。"""
-        batch = {"id": str(uuid4()), "created_at": now(), "items": []}
-        for filename, raw in files:
-            item = {"filename": filename, "status": "queued", "message": "", "document": None}
-            failure = check_file(filename, raw)
-            if failure:
-                item.update(status="failed", message=failure[1])
-            else:
-                self.pending.put_nowait((item, raw, user_id))
-            batch["items"].append(item)
-        self.batches[batch["id"]] = batch
-        while len(self.batches) > KEEP_BATCHES:
-            self.batches.popitem(last=False)
-        return batch
+    async def create(self, user_id, folder_id, paths):
+        """登记清单并按相对路径在 folder_id 下建好目录（同名合并）；之后逐份上传文件。"""
+        if not paths:
+            raise ValueError("请至少选择一份 PDF")
+        if len(paths) > MAX_BATCH_FILES:
+            raise ValueError(f"一次最多上传 {MAX_BATCH_FILES} 份 PDF")
+        split = [split_path(path) for path in paths]
+        async with self.knowledge.upload_lock, self.db.sessions.begin() as session:
+            await require_folder(session, folder_id)
+            batch = UploadBatch(user_id=user_id)
+            session.add(batch)
+            await session.flush()
+            folders = {}
+            items = []
+            for ordinal, ((dirs, name), path) in enumerate(zip(split, paths, strict=True)):
+                key = tuple(dirs)
+                if key not in folders:
+                    folders[key] = await self.knowledge.ensure_path(session, folder_id, dirs)
+                item = UploadItem(batch_id=batch.id, ordinal=ordinal, path="/".join([*dirs, name]),
+                                  folder_id=folders[key])
+                if not name.lower().endswith(".pdf"):
+                    item.status, item.message = "failed", "请上传 .pdf 制度文件"
+                items.append(item)
+            session.add_all(items)
+        await self.prune()
+        return public_batch(batch, items)
 
-    def cancel_pending(self, reason):
-        """丢弃尚未开始解析的文件（如测试数据重置时）。"""
+    async def receive(self, batch_id, item_id, raw):
+        """收到一份文件：暂存到磁盘并排队解析。"""
+        async with self.db.sessions.begin() as session:
+            item = await session.scalar(select(UploadItem).where(
+                UploadItem.id == item_id, UploadItem.batch_id == batch_id))
+            if item is None:
+                raise LookupError("上传记录不存在")
+            if item.status != "waiting":
+                raise ValueError("这份文件已经上传过了")
+            failure = check_file(item.path, raw)
+            if failure:
+                item.status, item.message = "failed", failure[1]
+            else:
+                await asyncio.to_thread(self.file(item.id).write_bytes, raw)
+                item.status = "queued"
+        # 提交后再排队，解析时才能读到 queued 状态。
+        if item.status == "queued":
+            self.pending.put_nowait(item.id)
+        return public_item(item)
+
+    async def retry(self, batch_id):
+        """失败且原文件还在的重新排队；返回重新排队的份数。"""
+        async with self.db.sessions.begin() as session:
+            items = list(await session.scalars(select(UploadItem).where(
+                UploadItem.batch_id == batch_id, UploadItem.status == "failed")
+                .order_by(UploadItem.ordinal)))
+            again = [item for item in items if self.file(item.id).exists()]
+            for item in again:
+                item.status, item.message = "queued", ""
+        for item in again:
+            self.pending.put_nowait(item.id)
+        return len(again)
+
+    async def batches(self):
+        async with self.db.sessions() as session:
+            batches = list(await session.scalars(
+                select(UploadBatch).order_by(UploadBatch.created_at.desc())))
+            return [public_batch(batch, await self.items(session, batch.id)) for batch in batches]
+
+    async def batch(self, batch_id):
+        async with self.db.sessions() as session:
+            batch = await session.get(UploadBatch, batch_id)
+            return None if batch is None else public_batch(batch, await self.items(session, batch_id))
+
+    @staticmethod
+    async def items(session, batch_id):
+        return list(await session.scalars(select(UploadItem).where(
+            UploadItem.batch_id == batch_id).order_by(UploadItem.ordinal)))
+
+    async def prune(self):
+        """只保留最近 KEEP_BATCHES 批且已结束的记录；删掉旧记录暂存的原文件。"""
+        async with self.db.sessions.begin() as session:
+            old = list(await session.scalars(select(UploadBatch.id)
+                                             .order_by(UploadBatch.created_at.desc()).offset(KEEP_BATCHES)))
+            active = set(await session.scalars(select(UploadItem.batch_id).where(
+                UploadItem.batch_id.in_(old), UploadItem.status.in_(("queued", "parsing")))))
+            old = [key for key in old if key not in active]
+            for item_id in await session.scalars(select(UploadItem.id).where(UploadItem.batch_id.in_(old))):
+                self.file(item_id).unlink(missing_ok=True)
+            await session.execute(delete(UploadItem).where(UploadItem.batch_id.in_(old)))
+            await session.execute(delete(UploadBatch).where(UploadBatch.id.in_(old)))
+
+    async def clear(self):
+        """测试数据重置：清空排队和暂存文件（记录由重置一并删除）。"""
         while not self.pending.empty():
-            item, _, _ = self.pending.get_nowait()
-            item.update(status="failed", message=reason)
+            self.pending.get_nowait()
+        for path in self.files.glob("*.pdf"):
+            path.unlink()
 
     async def run(self):
         while True:
-            item, raw, user_id = await self.pending.get()
-            item["status"] = "parsing"
+            item_id = await self.pending.get()
+            async with self.db.sessions.begin() as session:
+                item = await session.get(UploadItem, item_id)
+                if item is None or item.status != "queued":
+                    continue
+                item.status = "parsing"
+                user_id = (await session.get(UploadBatch, item.batch_id)).user_id
+                path, folder_id = item.path, item.folder_id
             try:
-                document = await self.knowledge.upload(item["filename"], raw, user_id)
+                raw = await asyncio.to_thread(self.file(item_id).read_bytes)
+                document = await self.knowledge.upload(clean_name(path), raw, user_id, folder_id)
+            except DuplicateDocument as exc:
+                values = {"status": "skipped", "message": str(exc)}
             except Exception as exc:  # noqa: BLE001 - 单份失败不影响后续文件
-                item.update(status="failed", message=upload_failure(exc)[1])
+                values = {"status": "failed", "message": upload_failure(exc)[1]}
             else:
-                item.update(status="done", document=document)
-            del raw
-
-
-def public_batch(batch):
-    items = batch["items"]
-    counts = {status: sum(item["status"] == status for item in items)
-              for status in ("queued", "parsing", "done", "failed")}
-    return {**batch, **counts, "total": len(items),
-            "finished": counts["queued"] + counts["parsing"] == 0}
+                values = {"status": "done", "document_id": document["id"],
+                          "message": f"{document['page_count']} 页 · {document['chunk_count']} 个检索片段"}
+            if values["status"] != "failed":
+                self.file(item_id).unlink(missing_ok=True)
+            async with self.db.sessions.begin() as session:
+                await session.execute(update(UploadItem).where(
+                    UploadItem.id == item_id, UploadItem.status == "parsing").values(**values))
