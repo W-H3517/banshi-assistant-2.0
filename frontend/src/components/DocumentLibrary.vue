@@ -110,10 +110,21 @@ async function renameFolder() {
     await library.load()
   })
 }
+/** 只能删除空目录：有制度或下级目录时说明数量，不提供删除；正在上传到这里的文件由服务端拦截。 */
 async function deleteFolder() {
   const folder = currentFolder()
+  const path = library.paths.get(folder.id)
+  const docs = library.all.filter(doc => doc.folder_id === folder.id).length
+  const dirs = library.folders.filter(item => item.parent_id === folder.id).length
+  if (docs || dirs) {
+    const parts = [docs && `${docs} 份制度`, dirs && `${dirs} 个下级目录`].filter(Boolean).join('、')
+    await ElMessageBox.alert(`“${path}”下还有 ${parts}，不能删除。请先把它们移到其他目录或删除，再删除这个目录。`, '目录不为空', {
+      confirmButtonText: '知道了', type: 'warning',
+    }).catch(() => {})
+    return
+  }
   try {
-    await ElMessageBox.confirm(`确定删除空目录“${library.paths.get(folder.id)}”吗？`, '删除目录', {
+    await ElMessageBox.confirm(`“${path}”是空目录，确定删除吗？`, '删除目录', {
       confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning',
     })
   } catch { return }

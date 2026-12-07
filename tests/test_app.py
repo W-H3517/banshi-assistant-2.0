@@ -408,7 +408,9 @@ def test_folders_rename_move_and_delete_rules(tmp_path):
         doc = client.get("/api/documents").json()[0]
         assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": b["id"]}).status_code == 200
         assert client.get(f"/api/documents/{doc['id']}").json()["folder_id"] == b["id"]
-        assert client.delete(f"/api/folders/{b['id']}").status_code == 422
+        refused = client.delete(f"/api/folders/{b['id']}")
+        assert refused.status_code == 422
+        assert refused.json()["detail"] == "目录下还有 1 份制度，不能删除，请先移走或删除"
         assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": None}).status_code == 200
         assert client.delete(f"/api/folders/{b['id']}").status_code == 200
         assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": "missing"}).status_code == 404
