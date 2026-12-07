@@ -22,6 +22,19 @@ const experiences = useExperienceStore()
 const { scrollArea, following, onScroll, scrollDown, jumpToLatest, send } = useChatSession()
 /** 右侧证据栏当前显示的制度片段或经验。 */
 const evidence = ref<Evidence | null>(null)
+/** 输入框随内容增高，超过 COMPOSER_MAX_LINES 行后才在框内滚动。 */
+const composerInput = ref<HTMLTextAreaElement>()
+const COMPOSER_MAX_LINES = 8
+function fitComposer() {
+  const el = composerInput.value
+  if (!el) return
+  el.style.height = 'auto'
+  const max = parseFloat(getComputedStyle(el).lineHeight) * COMPOSER_MAX_LINES
+  el.style.height = `${Math.min(el.scrollHeight, max)}px`
+  el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
+}
+watch(() => chat.draft, fitComposer, { flush: 'post' })
+onMounted(fitComposer)
 
 const statusLabel: Record<string, string> = { waiting: '等待你的回答', failed: '生成失败', interrupted: '已中断' }
 const toolLabel: Record<string, string> = {
@@ -214,7 +227,7 @@ onMounted(() => guard(() => experiences.refresh()))
         </div>
         <div class="composer" :class="{ disabled: chat.busy || Boolean(chat.current?.pending.length) }">
           <textarea
-            v-model="chat.draft" aria-label="输入办事问题" rows="2" maxlength="12000"
+            ref="composerInput" v-model="chat.draft" aria-label="输入办事问题" rows="2" maxlength="12000"
             :disabled="chat.busy || Boolean(chat.current?.pending.length) || !auth.modelReady"
             :placeholder="chat.current?.pending.length ? '请先回答上方问题' : '描述你要办的事，或继续追问…'"
             @keydown="composerKey"
