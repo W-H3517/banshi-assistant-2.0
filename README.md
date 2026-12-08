@@ -87,6 +87,17 @@ uv run --locked python -m backend
 
 先构建前端，再以 `uv run --locked python -m backend --host 0.0.0.0` 启动，其他电脑用 `http://本机IP:8000/` 访问。需要在 Windows 防火墙放行 TCP 8000 入站（网络类型设为「专用」），并给本机固定 IP。开放前先改掉测试账号的默认密码。仍只支持单进程运行，不要同时开两个后端。
 
+### HTTPS（自签名证书）
+
+先生成证书（写到 `data/app/certs/`，有效期 825 天，IP 变了或快到期时重新运行；`server.key` 是私钥，不要外传）：
+
+```powershell
+uv run --locked python scripts/make_cert.py --ip 本机IP
+uv run --locked python -m backend --host 0.0.0.0 --https
+```
+
+加 `--https` 后网页走 443 端口，同事访问 `https://本机IP/`；8000 端口只做跳转（307），旧的 `http://本机IP:8000/` 地址会自动转到 https。防火墙需同时放行 TCP 443 和 8000。证书没有机构担保，浏览器首次访问会提示「连接不是私密连接」，点「高级 → 继续访问」即可。证书缺失时启动自检会中止，剩余不足 30 天时启动会提醒。`--https` 不能和 `--reload` 同时使用。
+
 ## 测试账号
 
 | 账号 | 初始密码 | 权限 |
