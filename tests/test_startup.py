@@ -20,7 +20,7 @@ def test_reload_uses_importable_factory_and_inherits_log_mode(monkeypatch, mode)
 
     monkeypatch.setattr("backend.__main__.uvicorn.run", capture)
     # 只验证启动参数；自检（模型、索引、端口）另有测试，不受本机是否已有后端在运行影响。
-    monkeypatch.setattr("backend.__main__.preflight.run", lambda settings: [])
+    monkeypatch.setattr("backend.__main__.preflight.run", lambda settings, host, https: ([], []))
     main()
     assert callable(import_from_string(invocation["app"]))
     assert invocation["factory"] is True
@@ -32,3 +32,20 @@ def test_reload_uses_importable_factory_and_inherits_log_mode(monkeypatch, mode)
         "from backend.config import Settings; print(Settings.load().log_mode)",
     ], cwd=ROOT, env=os.environ.copy(), text=True)
     assert result.strip() == mode
+
+
+def test_http_port_redirects_to_https_same_path():
+    import asyncio
+
+    from backend.__main__ import redirect_to_https
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "path": "/chat/1", "query_string": b"a=1",
+             "headers": [(b"host", b"10.1.80.49:8000")]}
+    asyncio.run(redirect_to_https(scope, None, send))
+    assert sent[0]["status"] == 307
+    assert dict(sent[0]["headers"])[b"location"] == b"https://10.1.80.49/chat/1?a=1"

@@ -116,7 +116,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
         return {"ok": True, "model_configured": settings.model_ready}
 
     @app.post("/api/login")
-    async def login(body: Credentials, response: Response):
+    async def login(body: Credentials, request: Request, response: Response):
         async with app.state.db.sessions() as session:
             user = await session.scalar(select(User).where(User.username == body.username))
             if user is None or not await asyncio.to_thread(
@@ -127,7 +127,8 @@ def create_app(settings=None, *, agent_factory=create_agent):
             session.add(Login(token_hash=digest(token), user_id=user.id,
                               expires=time.time() + 7 * 86400))
             await session.commit()
-        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", max_age=7 * 86400)
+        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", max_age=7 * 86400,
+                            secure=request.url.scheme == "https")
         return public_user(user)
 
     @app.post("/api/logout")

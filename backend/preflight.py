@@ -1,4 +1,4 @@
-"""启动前自检：依赖、本地模型、数据库结构、索引版本和端口。
+"""启动前自检：依赖、本地模型、数据库结构、索引版本、端口和 HTTPS 证书。
 
 任一项不通过就列出原因和处理命令并中止启动，避免带着缺失的模型或旧索引运行。
 """
@@ -7,12 +7,16 @@ import importlib
 import socket
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 
 PREPARE = "uv run --locked python -m backend.prepare"
 REINDEX = "uv run --locked python -m backend.reindex"
 SYNC = "uv sync --locked"
 PACKAGES = ("fastembed", "rapidocr", "rapid_layout", "rapid_table")
 HOST, PORT = "127.0.0.1", 8000
+HTTPS_PORT = 443  # --https 时网页走 443，8000 只负责跳转到 https
+MAKE_CERT = "uv run --locked python scripts/make_cert.py --ip 本机IP"
+RENEW_DAYS = 30  # 证书剩余天数少于此值时启动提醒续期
 LISTED = 10  # 索引过期时最多列出的文件数
 
 
@@ -99,26 +103,54 @@ def check_index(data_dir):
     return [stale_message(stale)] if stale else []
 
 
-def check_port(host=HOST):
+def check_port(host=HOST, port=PORT):
     """端口被占用时返回说明。先连本机：局域网模式（0.0.0.0）运行的后端也能被重建等命令发现。"""
-    busy = [(f"端口 {PORT} 已被占用，可能已有后端在运行。在原终端按 Ctrl+C 停止它；"
-             f"不确定是哪个进程时用 netstat -ano | findstr :{PORT} 查看。")]
+    busy = [(f"端口 {port} 已被占用，可能已有后端在运行。在原终端按 Ctrl+C 停止它；"
+             f"不确定是哪个进程时用 netstat -ano | findstr :{port} 查看。")]
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.settimeout(1)
-        if probe.connect_ex(("127.0.0.1", PORT)) == 0:
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
             return busy
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
-            probe.bind((host, PORT))
+            probe.bind((host, port))
         except OSError:
             return busy
     return []
 
 
-def run(settings, host=HOST):
-    """返回全部不通过项的说明；依赖缺失时其余检查无法进行，直接返回。"""
+def cert_paths(data_dir):
+    """HTTPS 证书和私钥位置：data/app/certs 下，由 scripts/make_cert.py 生成。"""
+    return data_dir / "certs" / "server.crt", data_dir / "certs" / "server.key"
+
+
+def cert_days_left(cert_file):
+    from cryptography import x509
+
+    cert = x509.load_pem_x509_certificate(cert_file.read_bytes())
+    return (cert.not_valid_after_utc - datetime.now(timezone.utc)).days
+
+
+def check_cert(data_dir):
+    """证书缺失则中止；快到期或已过期只提醒（自签名证书浏览器本来就会警告），返回 (问题, 提醒)。"""
+    cert_file, key_file = cert_paths(data_dir)
+    if not (cert_file.exists() and key_file.exists()):
+        return [f"使用 --https 需要先生成证书：{MAKE_CERT}（生成到 {cert_file.parent}）。"], []
+    days = cert_days_left(cert_file)
+    if days < RENEW_DAYS:
+        state = "已过期" if days < 0 else f"还有 {days} 天到期"
+        return [], [f"HTTPS 证书{state}，请重新运行 {MAKE_CERT} 后重启后端。"]
+    return [], []
+
+
+def run(settings, host=HOST, https=False):
+    """返回 (不通过项, 提醒)；依赖缺失时其余检查无法进行，直接返回。"""
     problems = check_packages()
     if problems:
-        return problems
-    return (check_models(settings.model_cache_dir) + check_schema(settings.data_dir)
-            + check_index(settings.data_dir) + check_port())
+        return problems, []
+    problems = (check_models(settings.model_cache_dir) + check_schema(settings.data_dir)
+                + check_index(settings.data_dir) + check_port(host))
+    if not https:
+        return problems, []
+    cert_problems, warnings = check_cert(settings.data_dir)
+    return problems + check_port(host, HTTPS_PORT) + cert_problems, warnings
