@@ -127,6 +127,14 @@ class Folders:
             parent_id = folder.id
         return parent_id
 
+    async def locations(self, digests):
+        """内容指纹 → 已在库中的位置，只返回库里已有的。"""
+        async with self.db.sessions() as session:
+            documents = list(await session.scalars(select(Document).where(Document.sha256.in_(digests))))
+            paths = folder_paths(list(await session.scalars(select(Folder))))
+        return {doc.sha256: f"{paths[doc.folder_id]}/{doc.title}" if doc.folder_id else doc.title
+                for doc in documents}
+
     @staticmethod
     async def location(session, document):
         """制度所在位置，如“人事/考勤/请假管理办法”；在根目录时只有标题。"""

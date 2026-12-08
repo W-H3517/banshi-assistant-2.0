@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import re
 from types import SimpleNamespace
@@ -348,6 +349,7 @@ def test_folder_batch_builds_tree_parses_each_and_survives_restart(tmp_path):
     with TestClient(create_app(settings)) as client:
         login(client, "alice")
         assert client.post("/api/document-batches", json={"paths": ["a.pdf"]}).status_code == 403
+        assert client.post("/api/documents/existing", json={"sha256": []}).status_code == 403
         assert client.get("/api/document-batches").status_code == 403
         assert client.post("/api/folders", json={"name": "人事"}).status_code == 403
         login(client)
@@ -376,6 +378,9 @@ def test_folder_batch_builds_tree_parses_each_and_survives_restart(tmp_path):
         assert [item["status"] for item in result["items"]] == [
             "done", "skipped", "failed", "failed", "done", "waiting"]
         assert result["items"][1]["message"] == "该 PDF 已在知识库中（制度库/汇编/人事/考勤/甲），无需重复上传"
+        digest = hashlib.sha256(good).hexdigest()
+        assert client.post("/api/documents/existing", json={"sha256": [digest, "0" * 64]}).json() == {
+            digest: "制度库/汇编/人事/考勤/甲"}
         assert result["items"][2]["message"] == "文件不是有效的 PDF"
         documents = {doc["id"]: doc for doc in client.get("/api/documents").json()}
         assert documents[result["items"][0]["document_id"]]["folder_id"] == folders["考勤"]["id"]

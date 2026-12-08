@@ -18,13 +18,16 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: []; open: [id: string] }>()
 
 interface Limits { max_pages: number; max_file_bytes: number; max_batch_files: number }
-/** status：checking 检查中、ok 可上传、pages 超过页数上限、large 超过大小、encrypted 加密、broken 无法打开。 */
-interface Entry { path: string; file: File; pages: number; status: 'checking' | 'ok' | 'pages' | 'large' | 'encrypted' | 'broken' }
+/**
+ * status：checking 检查中、ok 可上传、pages 超过页数上限、large 超过大小、encrypted 加密、broken 无法打开、
+ * existing 内容已在库中、repeat 与清单里前面一份内容相同。note 为已有位置或相同的那份。
+ */
+interface Entry { path: string; file: File; pages: number; digest: string; note: string; status: 'checking' | 'ok' | 'pages' | 'large' | 'encrypted' | 'broken' | 'existing' | 'repeat' }
 interface TreeNode { key: string; label: string; entry?: Entry; children?: TreeNode[] }
 interface BatchItem { id: string; path: string; status: 'waiting' | 'queued' | 'parsing' | 'done' | 'skipped' | 'failed'; message: string; document_id: string | null }
 interface Batch { id: string; created_at: string; items: BatchItem[]; total: number; waiting: number; queued: number; parsing: number; done: number; skipped: number; failed: number; finished: boolean }
 
-const PROBLEM = { checking: '检查中', ok: '', pages: '超过页数上限', large: '超过 20 MB', encrypted: '加密文件', broken: '无法打开' }
+const PROBLEM = { checking: '检查中', ok: '', pages: '超过页数上限', large: '超过 20 MB', encrypted: '加密文件', broken: '无法打开', existing: '已在库中', repeat: '内容重复' }
 const STATUS = { waiting: '未上传', queued: '排队中', parsing: '解析中', done: '已入库', skipped: '已在库中', failed: '失败' }
 const STATUS_TYPE = { waiting: 'info', queued: 'info', parsing: 'warning', done: 'success', skipped: 'info', failed: 'danger' } as const
 
@@ -46,8 +49,12 @@ const batch = ref<Batch | null>(null)
 const batchOpen = ref(false)
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 
-const checking = computed(() => entries.value.some(entry => entry.status === 'checking'))
-const filtered = computed(() => entries.value.filter(entry => entry.status !== 'ok' && entry.status !== 'checking'))
+/** 读页数和查重都完成前为真。 */
+const inspecting = ref(false)
+const checking = computed(() => inspecting.value || entries.value.some(entry => entry.status === 'checking'))
+const DUPLICATE = ['existing', 'repeat']
+const duplicates = computed(() => entries.value.filter(entry => DUPLICATE.includes(entry.status)).length)
+const filtered = computed(() => entries.value.filter(entry => !['ok', 'checking', ...DUPLICATE].includes(entry.status)).length)
 const nodes = computed(() => buildTree(entries.value))
 
 onMounted(() => { folderInput.value!.webkitdirectory = true; void guard(loadLatestBatch) })
@@ -78,18 +85,36 @@ async function picked(event: Event) {
     ignored.value = all.filter(item => skip(item.path)).map(item => item.path)
     entries.value = all.filter(item => !skip(item.path))
       .sort((a, b) => a.path.localeCompare(b.path, 'zh-CN'))
-      .map(({ file, path }) => ({ file, path, pages: 0, status: file.size > max_file_bytes ? 'large' : 'checking' }))
+      .map(({ file, path }) => ({ file, path, pages: 0, digest: '', note: '', status: file.size > max_file_bytes ? 'large' : 'checking' }))
     pickOpen.value = true
+    inspecting.value = true
     await eachLimited(entries.value.filter(entry => entry.status === 'checking'), 4, async entry => {
       // 读不了的文件（如选择后被移动、无权限）同样记为无法打开。
-      const result = await checkPdf(entry.file).catch(() => ({ problem: 'broken' as const }))
+      const result = await checkPdf(entry.file).catch(() => ({ digest: '', problem: 'broken' as const }))
+      entry.digest = result.digest
       if ('problem' in result) entry.status = result.problem
       else Object.assign(entry, { pages: result.pages, status: result.pages > limit.value ? 'pages' : 'ok' })
     })
+    await markDuplicates()
     await nextTick()
     tree.value?.setCheckedKeys(entries.value.filter(entry => entry.status === 'ok').map(entry => entry.path))
     count()
   } catch (error) { showError(error) }
+  finally { inspecting.value = false }
+}
+
+/** 按内容查重：库里已有的写出位置，清单里内容相同的只留第一份；都不可勾选。上传后服务端还会再判一次。 */
+async function markDuplicates() {
+  const readable = entries.value.filter(entry => entry.status === 'ok' || entry.status === 'pages')
+  const existing = await api<Record<string, string>>('/documents/existing', {
+    method: 'POST', body: JSON.stringify({ sha256: [...new Set(readable.map(entry => entry.digest))] }),
+  })
+  const first = new Map<string, string>()
+  for (const entry of readable) {
+    if (existing[entry.digest]) Object.assign(entry, { status: 'existing', note: existing[entry.digest] })
+    else if (first.has(entry.digest)) Object.assign(entry, { status: 'repeat', note: first.get(entry.digest) })
+    else first.set(entry.digest, entry.path)
+  }
 }
 
 /** 调整本次上限：新进入上限的自动勾上，超出的取消勾选。 */
@@ -225,7 +250,7 @@ defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick
       </span>
     </div>
     <p class="pick-summary">
-      共 {{ entries.length }} 份 PDF<template v-if="checking">，正在读取页数…</template><template v-else>，已选 {{ checked }} 份，合计 {{ checkedPages }} 页；不可上传 {{ filtered.length }} 份</template>
+      共 {{ entries.length }} 份 PDF<template v-if="checking">，正在读取页数并查重…</template><template v-else>，已选 {{ checked }} 份，合计 {{ checkedPages }} 页；已在库中或重复 {{ duplicates }} 份，不可上传 {{ filtered }} 份</template>
     </p>
     <el-tree
       ref="tree" class="pick-tree" :data="nodes" node-key="key" show-checkbox default-expand-all
@@ -237,7 +262,10 @@ defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick
           <span class="pick-name">{{ data.label }}</span>
           <template v-if="data.entry">
             <span class="pick-meta">{{ data.entry.status === 'checking' ? '…' : data.entry.pages ? `${data.entry.pages} 页` : '' }} · {{ size(data.entry.file.size) }}</span>
-            <el-tag v-if="PROBLEM[data.entry.status as Entry['status']]" size="small" :type="data.entry.status === 'checking' ? 'info' : 'warning'">{{ PROBLEM[data.entry.status as Entry['status']] }}</el-tag>
+            <el-tooltip v-if="data.entry.note" :content="data.entry.status === 'existing' ? `库中位置：${data.entry.note}` : `与“${data.entry.note}”内容相同`" placement="top">
+              <el-tag size="small" type="info">{{ PROBLEM[data.entry.status as Entry['status']] }}</el-tag>
+            </el-tooltip>
+            <el-tag v-else-if="PROBLEM[data.entry.status as Entry['status']]" size="small" :type="data.entry.status === 'checking' ? 'info' : 'warning'">{{ PROBLEM[data.entry.status as Entry['status']] }}</el-tag>
           </template>
         </span>
       </template>
