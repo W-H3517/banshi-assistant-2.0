@@ -48,6 +48,10 @@ class BatchBody(BaseModel):
     paths: list[str] = Field(max_length=MAX_BATCH_FILES)
 
 
+class Digests(BaseModel):
+    sha256: list[str] = Field(max_length=MAX_BATCH_FILES)
+
+
 class Turn(BaseModel):
     prompt: str = Field(default="", max_length=12000)
     answers: dict[str, str] = Field(default_factory=dict)
@@ -208,6 +212,12 @@ def create_app(settings=None, *, agent_factory=create_agent):
             return await app.state.db.knowledge.upload(filename, raw, user.id, folder_id or None)
         except Exception as exc:  # noqa: BLE001 - 统一转换为上传失败说明
             raise HTTPException(*upload_failure(exc)) from None
+
+    @app.post("/api/documents/existing")
+    async def existing_documents(body: Digests, user: UserDep):
+        """上传前查重：按文件内容的 SHA-256 返回已在库中的位置。"""
+        require_admin(user, "上传制度")
+        return await app.state.db.knowledge.locations(body.sha256)
 
     @app.post("/api/document-batches", status_code=201)
     async def create_batch(body: BatchBody, user: UserDep):
