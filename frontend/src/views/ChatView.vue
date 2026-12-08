@@ -13,6 +13,9 @@ import { useChatStore } from '../stores/chat'
 import { useExperienceStore } from '../stores/experiences'
 import { useLibraryStore } from '../stores/library'
 
+/** 每条回答下方的固定提示：只在界面显示，不经模型、不存聊天记录，复制回答时不带上。 */
+const ANSWER_NOTICE = '系统试运行中，解析或有误差，关键信息请核对原文或咨询同事。银行账户、收款信息等，使用前务必与原文逐字核对。回答仅供参考，以正式制度和主管部门解释为准。'
+
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -198,6 +201,9 @@ onMounted(() => guard(() => experiences.refresh()))
                   v-if="message.text && !(chat.busy && index === chat.messages.length - 1)"
                   class="copy-answer" type="button" @click="copyAnswer(message.text)"
                 ><el-icon><CopyDocument /></el-icon>复制</button>
+                <p v-if="message.text && !(chat.busy && index === chat.messages.length - 1)" class="answer-notice">
+                  <el-icon><WarningFilled /></el-icon><span>{{ ANSWER_NOTICE }}</span>
+                </p>
               </div>
             </article>
           </template>
@@ -248,6 +254,9 @@ onMounted(() => guard(() => experiences.refresh()))
 .chat { flex: 1; min-height: 0; display: flex; color: var(--text); font-size: var(--fs); }
 .column { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .copy-answer { display: inline-flex; align-items: center; gap: 4px; height: 28px; margin-top: 10px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius-s); background: none; color: var(--text-2); font-size: var(--fs-xs); }
+/* 回答下方的固定提示：分隔线隔开，灰色小字，不属于回答正文。 */
+.answer-notice { display: flex; gap: 6px; margin: 10px 0 0; padding-top: 10px; border-top: 1px dashed var(--border); font-size: var(--fs-xs); line-height: 1.7; color: var(--text-3); user-select: none; }
+.answer-notice .el-icon { flex-shrink: 0; margin-top: 3px; color: var(--warn-text); }
 .copy-answer:hover { background: var(--surface-2); color: var(--primary); }
 .notice { display: flex; align-items: center; gap: 8px; padding: 10px 24px; background: var(--warn-soft); color: var(--warn-text); font-size: var(--fs-s); }
 .scroll { flex: 1; overflow-y: auto; }
