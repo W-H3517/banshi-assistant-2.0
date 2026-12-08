@@ -64,7 +64,7 @@ npm --prefix frontend run build
 uv run --locked python -m backend
 ```
 
-后端只监听本机 8000 端口，`Ctrl+C` 停止。日志写入控制台和 `data/app/logs/server-时间-模式.txt`：默认 `--log-mode simple` 只记请求与调用次数；`--log-mode detailed` 另记每次模型请求和工具调用的输入输出（API 密钥脱敏）。Windows 下 `--reload` 请在普通终端前台运行，不要重定向输出。
+后端默认只监听本机 8000 端口，`Ctrl+C` 停止；加 `--host 0.0.0.0` 后局域网其他电脑可访问，见下文「局域网访问」。日志写入控制台和 `data/app/logs/server-时间-模式.txt`：默认 `--log-mode simple` 只记请求与调用次数；`--log-mode detailed` 另记每次模型请求和工具调用的输入输出（API 密钥脱敏）。Windows 下 `--reload` 请在普通终端前台运行，不要重定向输出。
 
 ## 启动自检与常见问题
 
@@ -83,6 +83,10 @@ uv run --locked python -m backend
 - 8000 打开的页面是旧的：重新 `npm --prefix frontend run build`，或开发时改用 5173。
 - 中文路径下 `npm run build` 直接退出（`-1073740791`）：Node 24.12.0 的已知问题，升级到 24.13.1 及以上。
 
+## 局域网访问
+
+先构建前端，再以 `uv run --locked python -m backend --host 0.0.0.0` 启动，其他电脑用 `http://本机IP:8000/` 访问。需要在 Windows 防火墙放行 TCP 8000 入站（网络类型设为「专用」），并给本机固定 IP。开放前先改掉测试账号的默认密码。仍只支持单进程运行，不要同时开两个后端。
+
 ## 测试账号
 
 | 账号 | 初始密码 | 权限 |
@@ -90,7 +94,14 @@ uv run --locked python -m backend
 | admin | demo12345 | 上传、删除制度，审核经验，重置测试数据 |
 | alice / bob | demo12345 | 查看知识库、记录经验、使用自己的聊天 |
 
-仅供本地原型使用，没有注册与改密页面；管理员也看不到其他人的聊天。
+没有注册与改密页面，用脚本修改密码或新增员工账号（新密码输入两次、不回显，至少 8 位；改密后该账号需重新登录）：
+
+```powershell
+uv run --locked python scripts/set_password.py admin
+uv run --locked python scripts/set_password.py zhangsan --name 张三
+```
+
+管理员也看不到其他人的聊天。
 
 ## 功能概览
 
