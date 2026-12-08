@@ -79,17 +79,23 @@ def check_index(data_dir):
     return [stale_message(stale)] if stale else []
 
 
-def check_port():
+def check_port(host=HOST):
+    """端口被占用时返回说明。先连本机：局域网模式（0.0.0.0）运行的后端也能被重建等命令发现。"""
+    busy = [(f"端口 {PORT} 已被占用，可能已有后端在运行。在原终端按 Ctrl+C 停止它；"
+             f"不确定是哪个进程时用 netstat -ano | findstr :{PORT} 查看。")]
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1", PORT)) == 0:
+            return busy
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
-            probe.bind((HOST, PORT))
+            probe.bind((host, PORT))
         except OSError:
-            return [(f"端口 {PORT} 已被占用，可能已有后端在运行。在原终端按 Ctrl+C 停止它；"
-                     f"不确定是哪个进程时用 netstat -ano | findstr :{PORT} 查看。")]
+            return busy
     return []
 
 
-def run(settings):
+def run(settings, host=HOST):
     """返回全部不通过项的说明；依赖缺失时其余检查无法进行，直接返回。"""
     problems = check_packages()
     if problems:
