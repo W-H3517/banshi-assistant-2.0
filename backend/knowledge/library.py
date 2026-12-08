@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..config import ROOT
 from ..db import (
+    AnswerFeedback,
     Chunk,
     Conversation,
     Document,
@@ -150,7 +151,7 @@ class Library:
             if len(prepared) != 3:
                 raise ValueError("初始模拟制度应为三份，重置已取消")
             async with self.db.sessions.begin() as session:
-                for model in (Conversation, Chunk, DocumentIndex, Document, Folder,
+                for model in (AnswerFeedback, Conversation, Chunk, DocumentIndex, Document, Folder,
                               UploadItem, UploadBatch, SeedImport):
                     await session.execute(delete(model))
                 for document, snapshot, vectors in prepared:

@@ -1,3 +1,4 @@
+import hashlib
 import re
 from typing import Annotated
 from uuid import uuid4
@@ -67,6 +68,11 @@ OPENING_NOTE = ("每轮用户提问后，系统已先用用户原话调用一次
 def instructions(settings: Settings):
     """开场检索开启时说明第一次检索由系统发出；关闭时只保留追问须补查的要求。"""
     return INSTRUCTIONS_TEMPLATE.format(opening=OPENING_NOTE if settings.opening_search else FOLLOW_UP)
+
+
+def prompt_version(settings: Settings):
+    """系统提示词的版本：全文 SHA-256 的前 8 位，提示词一改就变，记在每条回答上便于复现。"""
+    return hashlib.sha256(instructions(settings).encode()).hexdigest()[:8]
 
 
 # 回答里出现这些内容，说明模型在复述或伪造检索记录，而不是在回答。

@@ -209,6 +209,40 @@ class Conversation(Base):
     error: Mapped[str] = mapped_column(default="")
 
 
+class AnswerFeedback(Base):
+    """员工对一条回答的点赞或点踩。
+
+    message_index 是回答在会话 transcript 中的位置（transcript 只追加，位置不变）。
+    question、context、answer、sources、tools 是第一次反馈时的快照；model、prompt_version、
+    index_version 取自生成回答时的记录，上线前的旧回答为空。reasons 存原因代码。
+    status：new 待处理、done 已处理、ignored 不处理。用户撤销时，未经管理员处理的直接删除，
+    已处理或写过备注的只标 withdrawn，后台保留。
+    """
+
+    __tablename__ = "answer_feedback"
+    __table_args__ = (UniqueConstraint("conversation_id", "message_index"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"))
+    message_index: Mapped[int]
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    rating: Mapped[str] = mapped_column(index=True)
+    reasons: Mapped[list] = mapped_column(JSON, default=list)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    question: Mapped[str] = mapped_column(Text)
+    context: Mapped[list] = mapped_column(JSON)
+    answer: Mapped[str] = mapped_column(Text)
+    sources: Mapped[list] = mapped_column(JSON)
+    tools: Mapped[list] = mapped_column(JSON)
+    model: Mapped[str] = mapped_column(default="")
+    prompt_version: Mapped[str] = mapped_column(default="")
+    index_version: Mapped[str] = mapped_column(default="")
+    status: Mapped[str] = mapped_column(default="new", index=True)
+    admin_note: Mapped[str] = mapped_column(Text, default="")
+    withdrawn: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[str] = mapped_column(default=now, index=True)
+    updated_at: Mapped[str] = mapped_column(default=now)
+
+
 class Database:
     def __init__(self, settings: Settings):
         settings.data_dir.mkdir(parents=True, exist_ok=True)

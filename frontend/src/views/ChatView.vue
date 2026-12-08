@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, ArrowRight, ChatDotRound, CopyDocument, List, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { isAbortError, type Message, type Source, type Tool } from '../api'
+import type { Rating } from '../answerFeedback'
+import AnswerRating from '../components/AnswerRating.vue'
 import EvidencePanel, { type Evidence } from '../components/EvidencePanel.vue'
 import Markdown from '../components/Markdown.vue'
 import { sourceKey, useChatSession } from '../composables/useChatSession'
@@ -104,6 +106,15 @@ function openSource(message: Message, source: Source) {
   if (source.kind === 'experience') openExperience(source.id)
   else openDocument(message, source.id, source.page)
 }
+/** 已生成完的回答：显示复制、赞踩和提示。生成中的最后一条不算；等待追问回答的那一条不能评价。 */
+const finished = (message: Message, index: number) => Boolean(message.text) && !(chat.busy && index === chat.messages.length - 1)
+const rateable = (message: Message, index: number) => finished(message, index)
+  && !(chat.current?.status === 'waiting' && index === chat.messages.length - 1)
+function setRating(index: number, value: Rating | undefined) {
+  const feedback = chat.current!.feedback
+  if (value) feedback[index] = value
+  else delete feedback[index]
+}
 async function copyAnswer(text: string) {
   await guard(async () => {
     await navigator.clipboard.writeText(text)
@@ -198,10 +209,15 @@ onMounted(() => guard(() => experiences.refresh()))
                   </div>
                 </details>
                 <button
-                  v-if="message.text && !(chat.busy && index === chat.messages.length - 1)"
+                  v-if="finished(message, index)"
                   class="copy-answer" type="button" @click="copyAnswer(message.text)"
                 ><el-icon><CopyDocument /></el-icon>复制</button>
-                <p v-if="message.text && !(chat.busy && index === chat.messages.length - 1)" class="answer-notice">
+                <AnswerRating
+                  v-if="chat.current && rateable(message, index)" :key="`${chat.current.id}:${index}`"
+                  :conversation-id="chat.current.id" :index="index" :value="chat.current.feedback[index]"
+                  @change="value => setRating(index, value)"
+                />
+                <p v-if="finished(message, index)" class="answer-notice">
                   <el-icon><WarningFilled /></el-icon><span>{{ ANSWER_NOTICE }}</span>
                 </p>
               </div>

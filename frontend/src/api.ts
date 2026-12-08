@@ -1,3 +1,5 @@
+import type { Rating } from './answerFeedback'
+
 export interface User { id: string; username: string; name: string; role: string }
 /** 制度来源：同一文件同一页一条；nodes 是本轮回答在该页检索或读取过的段落（阅读单元节点 ID）。 */
 export interface DocumentSource { kind: 'document'; id: string; title: string; page: number; nodes: string[] }
@@ -18,7 +20,11 @@ export interface Tool {
 /** note 只在生成中出现：模型开始调用工具时，已说的话从正文移到这里，工具步骤到达后再挂到该步上。 */
 export interface Message { role: string; text: string; tools?: Tool[]; sources?: Source[]; note?: string }
 export interface Question { id: string; question: string; options?: string[] | null }
-export interface Conversation { id: string; title: string; status: string; updated_at: string; transcript: Message[]; pending: Question[]; error: string }
+/** feedback：本人对各条回答的赞踩，键是回答在 transcript 中的位置；会话列表接口不带。 */
+export interface Conversation {
+  id: string; title: string; status: string; updated_at: string; transcript: Message[]; pending: Question[]; error: string
+  feedback: Record<number, Rating>
+}
 /** folder_id 为所在目录，null 表示根目录。 */
 export interface Document { id: string; folder_id: string | null; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number }
 

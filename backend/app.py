@@ -19,6 +19,8 @@ from .chat import ChatService, detail, owned
 from .config import ROOT, Settings
 from .db import Conversation, Database, Document, Login, User, check_password
 from .experiences import router as experience_router
+from .feedback import router as feedback_router
+from .feedback import user_feedback
 from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
 from .parsing import MAX_FILE_BYTES
@@ -309,11 +311,12 @@ def create_app(settings=None, *, agent_factory=create_agent):
         async with app.state.chat.lifecycle_lock, app.state.db.sessions() as session:
             session.add(row)
             await session.commit()
-        return detail(row)
+        return {**detail(row), "feedback": {}}
 
     @app.get("/api/conversations/{conversation_id}")
     async def conversation(conversation_id: str, user: UserDep):
-        return detail(await owned(app.state.db, conversation_id, user.id))
+        row = await owned(app.state.db, conversation_id, user.id)
+        return {**detail(row), "feedback": await user_feedback(app.state.db, row.id)}
 
     @app.post("/api/conversations/{conversation_id}/turn")
     async def turn(conversation_id: str, body: Turn, user: UserDep):
@@ -331,6 +334,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
         return {"ok": True}
 
     app.include_router(experience_router)
+    app.include_router(feedback_router)
 
     frontend = ROOT / "frontend/dist"
     if frontend.exists():

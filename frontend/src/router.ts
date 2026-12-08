@@ -42,6 +42,10 @@ export const router = createRouter({
           path: 'admin/review/:id?', name: 'review', component: () => import('./views/ReviewView.vue'),
           meta: { title: ['管理工作台', '审核与发布经验'], admin: true },
         },
+        {
+          path: 'admin/feedback/:id?', name: 'feedback', component: () => import('./views/FeedbackView.vue'),
+          meta: { title: ['回答反馈', '员工对回答的赞和踩'], admin: true },
+        },
       ],
     },
     // 用路径而不是路由名重定向：按名字重定向会把 rest 参数带给聊天路由并触发警告。

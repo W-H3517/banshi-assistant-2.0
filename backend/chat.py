@@ -25,8 +25,9 @@ from pydantic_ai.messages import (
 from pydantic_ai.usage import RunUsage, UsageLimits
 from sqlalchemy import select, update
 
-from .agent import create_agent, opening_search
+from .agent import create_agent, opening_search, prompt_version
 from .db import Conversation, now
+from .indexing import INDEX_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +185,10 @@ class ChatService:
 
     async def generate(self, user, conversation, prompt, answers, queue):
         transcript = deepcopy(conversation.transcript)
-        assistant = {"role": "assistant", "text": "", "tools": [], "sources": []}
+        # 生成时的模型、提示词和索引版本记在回答上，反馈时据此复现；上线前的旧回答没有这三项。
+        assistant = {"role": "assistant", "text": "", "tools": [], "sources": [],
+                     "model": self.settings.conversation_model,
+                     "prompt_version": prompt_version(self.settings), "index_version": INDEX_VERSION}
         if answers:
             for message in transcript:
                 for tool in message.get("tools", []):
