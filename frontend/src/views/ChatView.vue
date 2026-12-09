@@ -243,7 +243,6 @@ onMounted(() => guard(() => experiences.refresh()))
             <el-button type="primary" :disabled="!chat.draft.trim() || chat.busy || Boolean(chat.current?.pending.length) || !auth.modelReady" :icon="ArrowRight" aria-label="发送消息" @click="send()" />
           </div>
         </div>
-        <p class="disclaimer">回答仅供参考，请以现行制度原文为准。</p>
       </div>
     </div>
     <EvidencePanel v-if="evidence" :evidence="evidence" @close="evidence = null" />
@@ -330,7 +329,6 @@ onMounted(() => guard(() => experiences.refresh()))
 .composer textarea::placeholder { color: var(--text-3); }
 .composer-foot { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-xs); color: var(--text-3); }
 .composer-foot .el-button { width: 36px; height: 32px; padding: 0; }
-.disclaimer { margin: 8px 0 0; text-align: center; font-size: var(--fs-xs); color: var(--text-3); }
 
 @media (max-width: 700px) {
   .thread { padding: 20px 16px 8px; }
