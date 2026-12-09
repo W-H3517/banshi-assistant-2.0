@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { ChatDotRound, Collection, Plus, SwitchButton, Menu, EditPen, Tickets, Finished } from '@element-plus/icons-vue'
+import { ChatDotRound, Collection, Plus, SwitchButton, Menu, EditPen, Tickets, Finished, ChatLineSquare } from '@element-plus/icons-vue'
 import type { Conversation } from '../api'
 import { guard } from '../feedback'
 import { clearSession, loadWorkspace } from '../session'
@@ -72,6 +72,9 @@ onMounted(() => guard(loadWorkspace))
         </button>
         <button v-if="auth.isAdmin" :class="{ on: route.name === 'review' }" @click="router.push({ name: 'review' })">
           <el-icon><Finished /></el-icon>管理工作台
+        </button>
+        <button v-if="auth.isAdmin" :class="{ on: route.name === 'feedback' }" @click="router.push({ name: 'feedback' })">
+          <el-icon><ChatLineSquare /></el-icon>回答反馈
         </button>
       </nav>
       <div class="history">

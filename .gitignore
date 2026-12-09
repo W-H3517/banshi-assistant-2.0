@@ -37,3 +37,6 @@ frontend/dist/
 
 # Local IDE settings
 .idea/
+
+# 测评题库与结果（含真实材料内容，不入库）
+data/eval/
