@@ -6,9 +6,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, sessionSignal, type Document, type Folder } from '../api'
 import { day } from '../experience'
 import { guard, showError } from '../feedback'
-import { loadWorkspace } from '../session'
 import { useAuthStore } from '../stores/auth'
-import { useChatStore } from '../stores/chat'
 import { useLibraryStore } from '../stores/library'
 import DocumentReader from './DocumentReader.vue'
 import FolderUpload from './FolderUpload.vue'
@@ -20,13 +18,11 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ select: [id?: string, page?: number] }>()
 const auth = useAuthStore()
-const chat = useChatStore()
 const library = useLibraryStore()
 /** 阅读器加载完成后给出的制度信息，用于右侧标题。 */
 const opened = ref<Document | null>(null)
 const searched = ref(false)
 const deleting = ref(false)
-const resetting = ref(false)
 const uploader = ref<InstanceType<typeof FolderUpload>>()
 const fileUrl = computed(() => `/api/documents/${props.id}/file#page=${props.page || 1}`)
 const ROOT = 'root'
@@ -185,26 +181,6 @@ async function remove() {
   } catch (error) { showError(error) }
   finally { deleting.value = false }
 }
-async function resetDemo() {
-  const signal = sessionSignal()
-  try {
-    await ElMessageBox.confirm('将清空全部制度、目录、上传记录（包括真实制度）及所有用户的聊天记录，并恢复三份初始模拟制度。正在生成的回答会停止。此操作无法撤销，本地源文件和登录账号保留。', '重置测试数据', {
-      confirmButtonText: '清空并重置', cancelButtonText: '取消', type: 'warning',
-    })
-  } catch { return }
-  // 同上：会话已结束时不能再以别的账号发起重置。
-  if (signal.aborted) return
-  resetting.value = true
-  try {
-    await api('/admin/reset-demo', { method: 'POST' })
-    chat.current = null; chat.conversations = []; chat.draft = ''; chat.answers = {}
-    library.search = ''; searched.value = false
-    await loadWorkspace()
-    emit('select')
-    ElMessage.success('已清空制度和聊天记录，并恢复三份模拟制度')
-  } catch (error) { showError(error) }
-  finally { resetting.value = false }
-}
 onMounted(() => guard(() => library.load()))
 </script>
 
@@ -219,9 +195,8 @@ onMounted(() => guard(() => library.load()))
         </div>
         <template v-if="auth.isAdmin">
           <div class="row">
-            <el-button type="primary" :icon="Upload" :disabled="resetting" @click="uploader?.pickFolder()">上传文件夹</el-button>
-            <el-button :disabled="resetting" @click="uploader?.pickFiles()">上传文件</el-button>
-            <el-button class="reset" link type="danger" :loading="resetting" :disabled="deleting" @click="resetDemo">重置测试数据</el-button>
+            <el-button type="primary" :icon="Upload" @click="uploader?.pickFolder()">上传文件夹</el-button>
+            <el-button @click="uploader?.pickFiles()">上传文件</el-button>
           </div>
           <div class="row folder-row">
             <span class="folder-now" :title="folderLabel">放入：{{ folderLabel }}</span>
@@ -232,7 +207,7 @@ onMounted(() => guard(() => library.load()))
               <el-button link type="danger" @click="deleteFolder">删除</el-button>
             </template>
           </div>
-          <FolderUpload ref="uploader" :folder-id="folderId" :folder-label="folderLabel" :disabled="resetting" @changed="guard(() => library.load())" @open="openDocument" />
+          <FolderUpload ref="uploader" :folder-id="folderId" :folder-label="folderLabel" @changed="guard(() => library.load())" @open="openDocument" />
         </template>
       </div>
       <div class="list">
@@ -276,8 +251,8 @@ onMounted(() => guard(() => library.load()))
             <p v-if="opened">{{ opened.folder_id ? library.paths.get(opened.folder_id) + ' · ' : '' }}{{ opened.filename }} · {{ opened.page_count }} 页 · {{ opened.chunk_count }} 个检索片段 · {{ day(opened.created_at) }} 上传</p>
           </div>
           <a class="el-button el-button--small" :href="fileUrl" target="_blank" rel="noopener noreferrer"><el-icon><TopRight /></el-icon><span>新窗口打开</span></a>
-          <el-button v-if="auth.isAdmin" size="small" :disabled="!opened || resetting" @click="startMove('document')">移动</el-button>
-          <el-button v-if="auth.isAdmin" size="small" type="danger" plain :loading="deleting" :disabled="!opened || resetting" @click="remove">删除制度</el-button>
+          <el-button v-if="auth.isAdmin" size="small" :disabled="!opened" @click="startMove('document')">移动</el-button>
+          <el-button v-if="auth.isAdmin" size="small" type="danger" plain :loading="deleting" :disabled="!opened" @click="remove">删除制度</el-button>
         </header>
         <DocumentReader :key="id" :document-id="id" :page="page" @loaded="opened = $event" />
       </template>
@@ -298,7 +273,6 @@ onMounted(() => guard(() => library.load()))
 .file { color: var(--doc); font-size: 18px; }
 .dir { color: var(--el-color-warning); font-size: 18px; }
 .folder-row { font-size: var(--fs-xs); color: var(--text-2); }
-.reset { margin-left: auto !important; font-size: var(--fs-xs); }
 .folder-row .el-button { font-size: var(--fs-xs); }
 .folder-row .el-button + .el-button { margin-left: -2px; }
 .folder-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { clearSession } from './session'
 
 const router = useRouter()
+const route = useRoute()
 const ready = ref(false)
 
+/** 登录过期：回到登录页并提示，重新登录后回到原来的页面。 */
 function expire() {
+  const redirect = route.name === 'login' ? undefined : route.fullPath
   clearSession()
-  void router.replace({ name: 'login' })
+  void router.replace({ name: 'login', query: { expired: '1', ...(redirect ? { redirect } : {}) } })
 }
 onMounted(async () => {
   window.addEventListener('session-expired', expire)

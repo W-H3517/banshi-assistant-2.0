@@ -8,13 +8,13 @@ from fastapi import HTTPException
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, TextPart
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
-from sqlalchemy import event, select, update
+from sqlalchemy import event, update
 
 from backend.agent import create_agent
 from backend.chat import ChatService, owned
 from backend.config import Settings
-from backend.db import Conversation, Database, User
-from tests.test_app import sse, tool
+from backend.db import Conversation, Database
+from tests.test_app import db_user, sse, tool
 
 
 async def wait(awaitable):
@@ -41,7 +41,7 @@ async def chat(tmp_path):
     db = Database(settings)
     await db.initialize()
     async with db.sessions.begin() as session:
-        user = await session.scalar(select(User).where(User.username == "alice"))
+        user = await db_user(session, "alice")
         conversation = Conversation(user_id=user.id, model=settings.model)
         session.add(conversation)
     service = ChatService(db, settings, lambda *args: SimpleNamespace(run=slow_run))

@@ -1,5 +1,4 @@
 import asyncio
-import logging
 import mimetypes
 import secrets
 import time
@@ -10,14 +9,34 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import delete, select
 
 from .agent import create_agent
-from .auth import COOKIE, current_user, digest, public_user
+from .auth import (
+    COOKIE,
+    SESSION_SECONDS,
+    LoginGuard,
+    current_user,
+    digest,
+    password_problem,
+    public_user,
+    session_user,
+    set_session_cookie,
+)
 from .chat import ChatService, detail, owned
 from .config import ROOT, Settings
-from .db import Conversation, Database, Document, Login, User, check_password
+from .db import (
+    DEMO_PASSWORD,
+    Conversation,
+    Database,
+    Document,
+    Login,
+    User,
+    check_password,
+    password_hash,
+)
+from .db import now as now_iso
 from .experiences import router as experience_router
 from .feedback import router as feedback_router
 from .feedback import user_feedback
@@ -25,13 +44,22 @@ from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
 from .parsing import MAX_FILE_BYTES
 from .uploads import MAX_BATCH_FILES, UploadQueue, check_file, clean_name, upload_failure
+from .users import router as users_router
 
 UserDep = Annotated[User, Depends(current_user)]
+SessionUserDep = Annotated[User, Depends(session_user)]
+# 账号不存在时也校验一次密码，响应快慢不暴露账号是否存在。
+DUMMY_HASH = password_hash(secrets.token_hex(8))
 
 
 class Credentials(BaseModel):
-    username: str = Field(max_length=80)
+    username: Annotated[str, AfterValidator(str.strip)] = Field(max_length=80)
     password: str = Field(max_length=200)
+
+
+class PasswordChange(BaseModel):
+    old_password: str = Field(max_length=200)
+    new_password: str = Field(max_length=200)
 
 
 class FolderBody(BaseModel):
@@ -84,6 +112,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
         try:
             await db.initialize()
             app.state.db = db
+            app.state.login_guard = LoginGuard()
             db.knowledge = await KnowledgeBase.create(db, settings)
             await db.knowledge.check_index()
             await db.knowledge.seed()
@@ -111,6 +140,12 @@ def create_app(settings=None, *, agent_factory=create_agent):
         response = await call_next(request)
         if request.url.path.startswith("/api"):
             response.headers["Cache-Control"] = "no-store"
+        renewed = getattr(request.state, "renewed_token", None)
+        if renewed and COOKIE not in response.headers.get("set-cookie", ""):
+            set_session_cookie(response, request, renewed)
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
         return response
 
     @app.get("/api/health")
@@ -119,18 +154,30 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.post("/api/login")
     async def login(body: Credentials, request: Request, response: Response):
+        guard = app.state.login_guard
+        guard.check(body.username, request.client.host)
         async with app.state.db.sessions() as session:
             user = await session.scalar(select(User).where(User.username == body.username))
-            if user is None or not await asyncio.to_thread(
-                check_password, body.password, user.password,
-            ):
-                raise HTTPException(401, "账号或密码错误")
+            valid = await asyncio.to_thread(
+                check_password, body.password, user.password if user else DUMMY_HASH,
+            )
+            if user is None or not valid:
+                left = guard.failed(body.username)
+                raise HTTPException(401, "账号或密码错误" + (
+                    f"，再错 {left} 次将锁定 15 分钟" if 0 < left <= 3 else ""))
+            guard.succeeded(body.username)
+            if user.disabled:
+                raise HTTPException(403, "账号已停用，请联系管理员")
+            user.last_login_at = now_iso()
+            now = time.time()
+            await session.execute(delete(Login).where(Login.expires <= now))
+            if body.password == DEMO_PASSWORD:
+                user.must_change_password = True
             token = secrets.token_urlsafe(32)
             session.add(Login(token_hash=digest(token), user_id=user.id,
-                              expires=time.time() + 7 * 86400))
+                              expires=now + SESSION_SECONDS))
             await session.commit()
-        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", max_age=7 * 86400,
-                            secure=request.url.scheme == "https")
+        set_session_cookie(response, request, token)
         return public_user(user)
 
     @app.post("/api/logout")
@@ -144,8 +191,27 @@ def create_app(settings=None, *, agent_factory=create_agent):
         return {"ok": True}
 
     @app.get("/api/me")
-    async def me(user: UserDep):
+    async def me(user: SessionUserDep):
         return public_user(user)
+
+    @app.post("/api/password")
+    async def change_password(body: PasswordChange, request: Request, user: SessionUserDep):
+        """修改自己的密码：需原密码；成功后该账号其他浏览器的登录全部失效，本浏览器保留。"""
+        if not await asyncio.to_thread(check_password, body.old_password, user.password):
+            raise HTTPException(422, "原密码不正确")
+        if problem := password_problem(user.username, body.new_password):
+            raise HTTPException(422, problem)
+        if body.new_password == body.old_password:
+            raise HTTPException(422, "新密码不能与原密码相同")
+        encoded = await asyncio.to_thread(password_hash, body.new_password)
+        async with app.state.db.sessions() as session:
+            row = await session.get(User, user.id)
+            row.password = encoded
+            row.must_change_password = False
+            await session.execute(delete(Login).where(
+                Login.user_id == user.id, Login.token_hash != request.state.session_hash))
+            await session.commit()
+        return public_user(row)
 
     @app.get("/api/documents")
     async def documents(user: UserDep, q: str = ""):
@@ -153,21 +219,6 @@ def create_app(settings=None, *, agent_factory=create_agent):
             return await app.state.db.knowledge.documents(q)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-
-    @app.post("/api/admin/reset-demo")
-    async def reset_demo(user: UserDep):
-        require_admin(user, "重置测试数据")
-        chat = app.state.chat
-        async with chat.lifecycle_lock:
-            for task in list(chat.tasks.values()):
-                await chat.cancel(task)
-            try:
-                result = await app.state.db.knowledge.reset_demo(user.id)
-            except Exception:
-                logging.getLogger(__name__).exception("测试数据重置失败")
-                raise HTTPException(503, "重置失败，原有制度和聊天记录未清空") from None
-        await app.state.uploads.clear()
-        return result
 
     @app.get("/api/upload-settings")
     async def upload_settings(user: UserDep):
@@ -335,6 +386,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     app.include_router(experience_router)
     app.include_router(feedback_router)
+    app.include_router(users_router)
 
     frontend = ROOT / "frontend/dist"
     if frontend.exists():
