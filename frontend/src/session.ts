@@ -4,9 +4,10 @@ import { useChatStore } from './stores/chat'
 import { useExperienceStore } from './stores/experiences'
 import { useLibraryStore } from './stores/library'
 
-/** 登录后加载工作区的公共数据：会话列表、制度、已发布经验和模型状态。 */
+/** 登录后加载各页共用的轻量数据：会话列表、制度清单、已发布经验的 ID 和标签、模型状态。
+ *  目录树、经验正文等由用到它们的页面自己加载。 */
 export async function loadWorkspace() {
-  await Promise.all([useChatStore().list(), useLibraryStore().load(), useExperienceStore().refresh()])
+  await Promise.all([useChatStore().list(), useLibraryStore().loadDocuments(), useExperienceStore().refresh()])
   await useAuthStore().checkModel()
 }
 

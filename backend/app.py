@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
 from .agent import create_agent
 from .auth import COOKIE, current_user, digest, public_user
@@ -101,6 +102,9 @@ def create_app(settings=None, *, agent_factory=create_agent):
             logs.close()
 
     app = FastAPI(title="办事助手", lifespan=lifespan)
+    # 列表接口和前端脚本压缩后约为原来的五分之一；PDF 本身已压缩，不再重复压缩。
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6,
+                       exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/pdf"))
 
     @app.middleware("http")
     async def same_origin(request: Request, call_next):
@@ -126,6 +130,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
             ):
                 raise HTTPException(401, "账号或密码错误")
             token = secrets.token_urlsafe(32)
+            await session.execute(delete(Login).where(Login.expires < time.time()))
             session.add(Login(token_hash=digest(token), user_id=user.id,
                               expires=time.time() + 7 * 86400))
             await session.commit()

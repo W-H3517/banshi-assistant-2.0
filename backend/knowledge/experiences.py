@@ -21,25 +21,32 @@ def excerpt(item, content):
 
 
 class Experiences:
-    async def index_experience(self, session, item):
-        await session.execute(delete(ExperienceChunk).where(
-            ExperienceChunk.experience_id == item.id))
+    async def experience_chunks(self, item):
+        """已发布经验的片段和向量；只算不写库，在开事务之前调用，避免算向量时占着写锁。"""
         if item.status != "published":
-            return
+            return []
         chunks = await asyncio.to_thread(self.embeddings.split, item.content)
         vectors = await asyncio.to_thread(self.embeddings.passages, chunks)
+        return [(chunk["content"], vector) for chunk, vector in zip(chunks, vectors, strict=True)]
+
+    @staticmethod
+    async def index_experience(session, item, chunks):
+        await session.execute(delete(ExperienceChunk).where(
+            ExperienceChunk.experience_id == item.id))
         session.add_all([ExperienceChunk(experience_id=item.id, ordinal=i,
-                                        content=chunk["content"], vector=vector.tobytes())
-                         for i, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))])
+                                        content=content, vector=vector.tobytes())
+                         for i, (content, vector) in enumerate(chunks)])
 
     async def backfill_experiences(self):
-        async with self.db.sessions.begin() as session:
-            items = await session.scalars(select(Experience).where(
+        async with self.db.sessions() as session:
+            items = list(await session.scalars(select(Experience).where(
                 Experience.status == "published",
                 ~select(ExperienceChunk.id).where(
-                    ExperienceChunk.experience_id == Experience.id).exists()))
-            for item in items:
-                await self.index_experience(session, item)
+                    ExperienceChunk.experience_id == Experience.id).exists())))
+        for item in items:
+            chunks = await self.experience_chunks(item)
+            async with self.db.sessions.begin() as session:
+                await self.index_experience(session, item, chunks)
 
     async def read_experience(self, experience_id):
         async with self.db.sessions() as session:

@@ -104,17 +104,19 @@ class Library:
                 await session.commit()
 
     async def upload(self, filename, raw, user_id, folder_id=None):
-        """解析入库到 folder_id 目录（None 为根目录）；内容已在库中时报出已有位置。"""
+        """解析入库到 folder_id 目录（None 为根目录）；内容已在库中时报出已有位置。
+
+        解析和算向量可能要几分钟，只占解析队列；目录和制度的维护锁只在查重和写库时持有，
+        解析期间管理员仍可整理目录、删除制度。
+        """
         digest = hashlib.sha256(raw).hexdigest()
-        async with self.upload_lock:
-            async with self.db.sessions() as session:
-                existing = await session.scalar(select(Document).where(Document.sha256 == digest))
-                if existing is not None:
-                    raise DuplicateDocument(duplicate_message(await self.location(session, existing)))
-                if folder_id is not None and await session.get(Folder, folder_id) is None:
-                    raise LookupError("目录不存在")
+        await self.check_new(digest, folder_id)
+        async with self.parse_lock:
             title, snapshot, vectors = await self.prepare(filename, raw)
-            document = new_document(title, filename, raw, snapshot, user_id, folder_id)
+        document = new_document(title, filename, raw, snapshot, user_id, folder_id)
+        async with self.upload_lock:
+            # 解析期间可能有同内容的文件先入库，或目标目录被删除。
+            await self.check_new(digest, folder_id)
             async with self.db.sessions() as session:
                 session.add(document)
                 try:
@@ -124,9 +126,18 @@ class Library:
                 except IntegrityError:
                     await session.rollback()
                     raise DuplicateDocument(DUPLICATE) from None
-            logger.info("PDF 索引完成 document_id=%s pages=%d chunks=%d",
-                        document.id, document.page_count, document.chunk_count)
-            return public_document(document)
+        logger.info("PDF 索引完成 document_id=%s pages=%d chunks=%d",
+                    document.id, document.page_count, document.chunk_count)
+        return public_document(document)
+
+    async def check_new(self, digest, folder_id):
+        """内容已在库中时报出已有位置；目标目录不存在时报 LookupError。"""
+        async with self.db.sessions() as session:
+            existing = await session.scalar(select(Document).where(Document.sha256 == digest))
+            if existing is not None:
+                raise DuplicateDocument(duplicate_message(await self.location(session, existing)))
+            if folder_id is not None and await session.get(Folder, folder_id) is None:
+                raise LookupError("目录不存在")
 
     async def delete_document(self, document_id):
         async with self.upload_lock, self.db.sessions() as session:
@@ -141,15 +152,16 @@ class Library:
         return True
 
     async def reset_demo(self, user_id):
-        async with self.upload_lock:
-            prepared = []
+        prepared = []
+        async with self.parse_lock:
             for path in sorted(FIXTURES.glob("*.pdf")):
                 raw = path.read_bytes()
                 title, snapshot, vectors = await self.prepare(path.name, raw)
                 prepared.append((new_document(title, path.name, raw, snapshot, user_id),
                                  snapshot, vectors))
-            if len(prepared) != 3:
-                raise ValueError("初始模拟制度应为三份，重置已取消")
+        if len(prepared) != 3:
+            raise ValueError("初始模拟制度应为三份，重置已取消")
+        async with self.upload_lock:
             async with self.db.sessions.begin() as session:
                 for model in (AnswerFeedback, Conversation, Chunk, DocumentIndex, Document, Folder,
                               UploadItem, UploadBatch, SeedImport):
