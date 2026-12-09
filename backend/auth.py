@@ -52,7 +52,7 @@ async def session_user(request: Request):
     now = time.time()
     async with request.app.state.db.sessions() as session:
         row = (await session.execute(select(User, Login).join(Login).where(
-            Login.token_hash == digest(token), Login.expires > now,
+            Login.token_hash == digest(token), Login.expires > now, User.disabled.is_(False),
         ))).first()
         if row is None:
             raise HTTPException(401, "登录已过期，请重新登录")

@@ -17,6 +17,7 @@ from backend.auth import password_problem
 from backend.chat import ChatService, owned
 from backend.config import Settings
 from backend.db import (
+    USER_COLUMNS,
     Chunk,
     Conversation,
     Database,
@@ -191,7 +192,8 @@ def test_old_database_gets_column_and_demo_password_forces_change(tmp_path):
     with TestClient(create_app(settings)) as client:
         async def old_schema():
             async with client.app.state.db.engine.begin() as connection:
-                await connection.exec_driver_sql("ALTER TABLE users DROP COLUMN must_change_password")
+                for column in USER_COLUMNS:
+                    await connection.exec_driver_sql(f"ALTER TABLE users DROP COLUMN {column}")
                 await connection.exec_driver_sql(
                     "INSERT INTO users (id, username, name, role, password) VALUES (?, ?, ?, ?, ?)",
                     ("bob-id", "bob", "员工小陈", "employee", password_hash("demo12345")))

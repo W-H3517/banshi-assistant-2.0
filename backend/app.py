@@ -36,6 +36,7 @@ from .db import (
     check_password,
     password_hash,
 )
+from .db import now as now_iso
 from .experiences import router as experience_router
 from .feedback import router as feedback_router
 from .feedback import user_feedback
@@ -43,6 +44,7 @@ from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
 from .parsing import MAX_FILE_BYTES
 from .uploads import MAX_BATCH_FILES, UploadQueue, check_file, clean_name, upload_failure
+from .users import router as users_router
 
 UserDep = Annotated[User, Depends(current_user)]
 SessionUserDep = Annotated[User, Depends(session_user)]
@@ -164,6 +166,9 @@ def create_app(settings=None, *, agent_factory=create_agent):
                 raise HTTPException(401, "账号或密码错误" + (
                     f"，再错 {left} 次将锁定 15 分钟" if 0 < left <= 3 else ""))
             guard.succeeded(body.username)
+            if user.disabled:
+                raise HTTPException(403, "账号已停用，请联系管理员")
+            user.last_login_at = now_iso()
             now = time.time()
             await session.execute(delete(Login).where(Login.expires <= now))
             if body.password == DEMO_PASSWORD:
@@ -381,6 +386,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     app.include_router(experience_router)
     app.include_router(feedback_router)
+    app.include_router(users_router)
 
     frontend = ROOT / "frontend/dist"
     if frontend.exists():

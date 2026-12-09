@@ -57,6 +57,22 @@ class User(Base):
     password: Mapped[str]
     # 使用初始密码（测试密码或管理员设定的密码）时为真，登录后须先改密码。
     must_change_password: Mapped[bool] = mapped_column(default=False, server_default="0")
+    # 停用的账号不能登录，历史记录保留；账号不提供删除。
+    disabled: Mapped[bool] = mapped_column(default=False, server_default="0")
+    created_at: Mapped[str | None] = mapped_column(default=now)
+    last_login_at: Mapped[str | None]
+
+
+class UserEvent(Base):
+    """用户管理操作记录：actor 对 target 做了 action，detail 为补充说明（不含密码）。"""
+
+    __tablename__ = "user_events"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    target_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    action: Mapped[str]
+    detail: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[str] = mapped_column(default=now, index=True)
 
 
 class Login(Base):
@@ -250,6 +266,15 @@ class AnswerFeedback(Base):
     updated_at: Mapped[str] = mapped_column(default=now)
 
 
+# 后来加到 users 表的列及其补列定义（旧库启动时自动补上）。
+USER_COLUMNS = {
+    "must_change_password": "BOOLEAN NOT NULL DEFAULT 0",
+    "disabled": "BOOLEAN NOT NULL DEFAULT 0",
+    "created_at": "VARCHAR",
+    "last_login_at": "VARCHAR",
+}
+
+
 class Database:
     def __init__(self, settings: Settings):
         settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -272,9 +297,9 @@ class Database:
             await connection.run_sync(Base.metadata.create_all)
             # 旧库补列：create_all 不会给已有表加列。
             columns = {row[1] for row in await connection.exec_driver_sql("PRAGMA table_info(users)")}
-            if "must_change_password" not in columns:
-                await connection.exec_driver_sql(
-                    "ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT 0")
+            for name, ddl in USER_COLUMNS.items():
+                if name not in columns:
+                    await connection.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
 
     async def initialize(self):
         await self.create_tables()
