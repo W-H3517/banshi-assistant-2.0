@@ -288,6 +288,8 @@ class Database:
             cursor = connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
+            # WAL 下 NORMAL 不会损坏数据库，只在断电时可能丢最后几次提交；提交不再每次刷盘。
+            cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.close()
 
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)

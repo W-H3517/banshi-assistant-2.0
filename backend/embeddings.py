@@ -12,6 +12,7 @@ from tokenizers import Tokenizer
 MODEL_NAME = "BAAI/bge-small-zh-v1.5"
 MODEL_REPO = "Qdrant/bge-small-zh-v1.5"
 MODEL_REVISION = "46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59"
+PASSAGE_BATCH = 16
 QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 
 
@@ -81,8 +82,13 @@ class LocalEmbeddings:
         texts = [chunk["content"] for chunk in chunks]
         if any(len(self.tokenizer.encode(text).ids) > 512 for text in texts):
             raise ValueError("片段超过嵌入模型输入限制")
-        with self.lock:
-            return np.asarray(list(self.model.passage_embed(texts, batch_size=16)), dtype=np.float32)
+        # 每批单独持锁：整份文档的向量可能要算几十秒，分批释放后员工的检索最多等一批。
+        vectors = []
+        for start in range(0, len(texts), PASSAGE_BATCH):
+            with self.lock:
+                vectors += list(self.model.passage_embed(texts[start:start + PASSAGE_BATCH],
+                                                         batch_size=PASSAGE_BATCH))
+        return np.asarray(vectors, dtype=np.float32)
 
     def query(self, text):
         if len(self.tokenizer.encode(QUERY_PREFIX + text).ids) > 512:

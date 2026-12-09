@@ -108,7 +108,7 @@ const toolQueries = (tool: FeedbackDetail['tools'][number]) =>
 const roleText = (message: Pick<Message, 'role'>) => message.role === 'user' ? '员工' : '助手'
 
 onMounted(() => guard(async () => {
-  await Promise.all([load(), library.load(), experiences.refresh()])
+  await Promise.all([load(), library.loadDocuments(), experiences.refresh()])
 }))
 </script>
 

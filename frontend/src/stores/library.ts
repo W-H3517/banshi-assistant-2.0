@@ -29,15 +29,18 @@ export const useLibraryStore = defineStore('library', {
     },
   },
   actions: {
-    async load() {
-      const [all, folders] = await Promise.all([api<Document[]>('/documents'), api<Folder[]>('/folders')])
-      const documents = this.search.trim()
-        ? await api<Document[]>('/documents?q=' + encodeURIComponent(this.search))
-        : all
+    /** 只取制度清单：聊天和反馈页用它判断引用是否失效，侧栏显示份数。 */
+    async loadDocuments() {
+      const all = await api<Document[]>('/documents')
       this.availableIds = all.map(doc => doc.id)
       this.all = all
+      if (!this.search.trim()) this.documents = all
+    },
+    /** 知识库页用：制度清单、目录树，有搜索词时再取搜索结果。 */
+    async load() {
+      const [, folders] = await Promise.all([this.loadDocuments(), api<Folder[]>('/folders')])
       this.folders = folders
-      this.documents = documents
+      if (this.search.trim()) this.documents = await api<Document[]>('/documents?q=' + encodeURIComponent(this.search))
     },
   },
 })

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 /** 聊天页右侧的证据栏：制度用阅读器定位并高亮被引用片段，经验显示发布内容。 */
-import { ref, watch } from 'vue'
+import { defineAsyncComponent, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Close, TopRight } from '@element-plus/icons-vue'
 import { api, isAbortError, type Document } from '../api'
 import { day, type PublishedExperience } from '../experience'
 import { showError } from '../feedback'
-import DocumentReader from './DocumentReader.vue'
+
+// PDF 阅读器（含 PDF.js）点开制度引用时才下载。
+const DocumentReader = defineAsyncComponent(() => import('./DocumentReader.vue'))
 
 export type Evidence =
   | { kind: 'document'; id: string; page: number; nodes: string[] }

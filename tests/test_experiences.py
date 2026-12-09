@@ -71,6 +71,7 @@ def test_draft_submit_review_publish_and_withdraw(tmp_path):
         item, = library["items"]
         assert library["tags"] == ["行政", "采购要求"]
         assert item == client.get(path).json()
+        assert client.get("/api/experiences/ids").json() == {"ids": [item["id"]], "tags": library["tags"]}
         assert item["content"] == "采购打印纸须先向行政索取比价单，再提交申请。"
         assert item["author"] == "某同事" and alice["name"] not in str(item) and alice["id"] not in str(item)
         assert item["conflict"] and item["conflict_note"] == "制度未要求比价单"
@@ -92,6 +93,7 @@ def test_draft_submit_review_publish_and_withdraw(tmp_path):
         assert review(client, draft["id"], action="withdraw", note="行政流程已变").json()["status"] == "withdrawn"
         login(client, "bob")
         assert client.get(path).status_code == 404 and client.get("/api/experiences").json()["items"] == []
+        assert client.get("/api/experiences/ids").json() == {"ids": [], "tags": []}
         login(client)
         again = review(client, draft["id"], action="publish", conflict=False).json()
         assert again["status"] == "published" and again["conflict_note"] == ""

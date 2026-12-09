@@ -132,7 +132,7 @@ watch(() => route.params.id as string | undefined, async id => {
   evidence.value = null
   try {
     await chat.open(id)
-    await Promise.all([library.load(), experiences.refresh()])
+    await Promise.all([library.loadDocuments(), experiences.refresh()])
     await scrollDown()
   } catch (error) {
     if (isAbortError(error)) return
@@ -141,7 +141,6 @@ watch(() => route.params.id as string | undefined, async id => {
   }
 }, { immediate: true })
 
-onMounted(() => guard(() => experiences.refresh()))
 </script>
 
 <template>

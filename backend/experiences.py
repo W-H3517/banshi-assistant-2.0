@@ -164,6 +164,15 @@ async def published(user: UserDep, request: Request, q: str = "", tag: str = "")
             "tags": sorted({name for item in rows for name in item.tags})}
 
 
+@router.get("/experiences/ids")
+async def published_ids(user: UserDep, request: Request):
+    """已发布经验的 ID 和全部标签，不含正文：聊天页判断引用是否已下架、填写标签时选择用。"""
+    async with request.app.state.db.sessions() as session:
+        rows = (await session.execute(select(Experience.id, Experience.tags).where(
+            Experience.status == "published"))).all()
+    return {"ids": [row.id for row in rows], "tags": sorted({tag for row in rows for tag in row.tags})}
+
+
 @router.get("/experiences/{experience_id}")
 async def detail(experience_id: str, user: UserDep, request: Request):
     async with request.app.state.db.sessions() as session:
@@ -220,7 +229,10 @@ async def review(experience_id: str, body: Review, user: UserDep, request: Reque
         if target == "published":
             item.published_at = now()
         item.updated_at = now()
-        await request.app.state.db.knowledge.index_experience(session, item)
+        # 上面只改了内存里的对象，还没写库；先算好向量，再删旧片段、写新片段，写锁只占提交那一下。
+        knowledge = request.app.state.db.knowledge
+        chunks = await knowledge.experience_chunks(item)
+        await knowledge.index_experience(session, item, chunks)
         session.add(ExperienceEvent(experience_id=item.id, actor_id=user.id, action=body.action,
                                     note=body.note, content=item.content))
         author = await session.scalar(select(User.name).where(User.id == item.author_id))

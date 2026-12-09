@@ -1,6 +1,5 @@
 import { defineStore } from 'pinia'
 import { api } from '../api'
-import type { PublishedExperience } from '../experience'
 
 export const useExperienceStore = defineStore('experiences', {
   state: () => ({
@@ -10,10 +9,11 @@ export const useExperienceStore = defineStore('experiences', {
     availableIds: [] as string[],
   }),
   actions: {
+    /** 只取 ID 和标签，不取正文；经验页的列表由经验页自己按筛选条件加载。 */
     async refresh() {
-      const result = await api<{ tags: string[]; items: PublishedExperience[] }>('/experiences')
+      const result = await api<{ ids: string[]; tags: string[] }>('/experiences/ids')
       this.tags = result.tags
-      this.availableIds = result.items.map(item => item.id)
+      this.availableIds = result.ids
     },
   },
 })

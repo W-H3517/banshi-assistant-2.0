@@ -61,7 +61,7 @@ onMounted(() => guard(loadWorkspace))
         <button :class="{ on: route.name === 'chat' }" @click="router.push(chatLink)">
           <el-icon><ChatDotRound /></el-icon>办事助手
         </button>
-        <button :class="{ on: route.name === 'library' }" @click="router.push({ name: 'library', params: { tab: 'documents' } }); guard(() => library.load())">
+        <button :class="{ on: route.name === 'library' }" @click="router.push({ name: 'library', params: { tab: 'documents' } })">
           <el-icon><Collection /></el-icon>知识库<span class="count">{{ library.availableIds.length }}</span>
         </button>
         <button :class="{ on: route.name === 'record' }" @click="router.push({ name: 'record' })">

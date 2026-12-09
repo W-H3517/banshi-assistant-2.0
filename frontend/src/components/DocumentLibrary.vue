@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 知识库的制度页签：左侧目录树（搜索时为结果列表），右侧阅读器（切分预览 / 原文）。 */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { Document as DocumentIcon, Folder as FolderIcon, FolderAdd, Search, TopRight, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, sessionSignal, type Document, type Folder } from '../api'
@@ -8,8 +8,11 @@ import { day } from '../experience'
 import { guard, showError } from '../feedback'
 import { useAuthStore } from '../stores/auth'
 import { useLibraryStore } from '../stores/library'
-import DocumentReader from './DocumentReader.vue'
-import FolderUpload from './FolderUpload.vue'
+import type FolderUploadComponent from './FolderUpload.vue'
+
+// PDF 阅读器（含 PDF.js）打开制度时才下载；上传组件只有管理员用，也按需下载。
+const DocumentReader = defineAsyncComponent(() => import('./DocumentReader.vue'))
+const FolderUpload = defineAsyncComponent(() => import('./FolderUpload.vue'))
 
 const props = defineProps<{
   /** 当前打开的制度；为空时自动打开列表里的第一份。 */
@@ -23,7 +26,7 @@ const library = useLibraryStore()
 const opened = ref<Document | null>(null)
 const searched = ref(false)
 const deleting = ref(false)
-const uploader = ref<InstanceType<typeof FolderUpload>>()
+const uploader = ref<InstanceType<typeof FolderUploadComponent>>()
 const fileUrl = computed(() => `/api/documents/${props.id}/file#page=${props.page || 1}`)
 const ROOT = 'root'
 /** 当前选中的目录：上传放入这里，目录操作作用于它；null 为根目录。 */

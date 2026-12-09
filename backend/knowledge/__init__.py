@@ -23,7 +23,10 @@ class KnowledgeBase(Library, Folders, Search, Reading, Experiences, Tables):
         self.max_pages = max_pages
         self.embeddings = embeddings
         self.ocr = ocr
+        # upload_lock：目录、制度的增删改和入库写库，只包短暂的数据库操作；
+        # parse_lock：PDF 解析和算向量，一次只解析一份，避免占满 CPU。
         self.upload_lock = asyncio.Lock()
+        self.parse_lock = asyncio.Lock()
         self.term_cache = {}  # 片段 ID → 分词结果；片段内容不变，资料删除或重置时清空
 
     @classmethod
