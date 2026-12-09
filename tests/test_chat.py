@@ -31,8 +31,7 @@ async def slow_run(*args, **kwargs):
 
 async def answer(*args, **kwargs):
     messages = [*kwargs["message_history"], ModelResponse(parts=[TextPart("完成")])]
-    return SimpleNamespace(output="完成", all_messages_json=lambda:
-                           ModelMessagesTypeAdapter.dump_json(messages))
+    return SimpleNamespace(output="完成", all_messages=lambda: messages)
 
 
 @pytest.fixture
