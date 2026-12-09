@@ -99,6 +99,9 @@ async def rate(conversation_id: str, index: int, body: Rate, request: Request, u
             row = AnswerFeedback(conversation_id=conversation_id, message_index=index,
                                  user_id=user.id, **snapshot(transcript, index))
             session.add(row)
+        elif row.withdrawn or (row.rating, row.reasons, row.comment) != (body.rating, reasons, comment):
+            # 员工改了评价或撤销后重新评价：管理员需要重新看，回到待处理，备注保留。
+            row.status = "new"
         row.rating, row.reasons, row.comment = body.rating, reasons, comment
         row.withdrawn, row.updated_at = False, now()
     return mine(row)
@@ -201,15 +204,23 @@ EXPORT_COLUMNS = ["时间", "反馈人", "评价", "原因", "补充说明", "�
                   "提示词版本", "索引版本", "状态", "管理员备注", "用户已撤销", "会话ID", "回答位置"]
 
 
+# Excel 会把以这些字符开头的单元格当公式执行，导出时在前面加单引号按文本显示。
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def cell(value):
+    return "'" + value if isinstance(value, str) and value.startswith(FORMULA_START) else value
+
+
 def export_row(item):
     sources = "；".join(
         f"{source['title']} 第{source['page']}页" if source["kind"] == "document" else source["title"]
         for source in item["sources"])
-    return [item["created_at"], item["user_name"], RATING[item["rating"]],
+    return [cell(value) for value in [item["created_at"], item["user_name"], RATING[item["rating"]],
             "、".join(REASONS[code] for code in item["reasons"]), item["comment"], item["question"],
             item["answer"], sources, item["model"], item["prompt_version"], item["index_version"],
             STATUS[item["status"]], item["admin_note"], "是" if item["withdrawn"] else "",
-            item["conversation_id"], item["message_index"]]
+            item["conversation_id"], item["message_index"]]]
 
 
 @router.get("/api/admin/feedback/export")

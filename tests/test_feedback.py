@@ -78,7 +78,7 @@ def test_rate_change_withdraw_and_admin_review(tmp_path):
         assert client.delete(path + "/feedback/3").status_code == 200
         assert client.get(path).json()["feedback"] == {}
 
-        client.put(path + "/feedback/3", json={"rating": "down", "reasons": ["missed"], "comment": "库里有"})
+        client.put(path + "/feedback/3", json={"rating": "down", "reasons": ["missed"], "comment": "=库里有"})
         client.put(path + "/feedback/1", json={"rating": "up"})
         # 员工不能看后台，也不能给别人的会话反馈。
         assert client.get("/api/admin/feedback").status_code == 403
@@ -111,6 +111,8 @@ def test_rate_change_withdraw_and_admin_review(tmp_path):
         assert csv.headers["content-type"].startswith("text/csv")
         text = csv.content.decode("utf-8")
         assert text.startswith("﻿时间,") and "库里有但说没找到" in text and "差旅办法 第3页" in text
+        # 以 = 等开头的内容加单引号，Excel 不会当公式执行。
+        assert ",'=库里有," in text
         lines = client.get("/api/admin/feedback/export?format=jsonl").text.splitlines()
         assert len(lines) == 2 and json.loads(lines[0])["question"]
 
@@ -122,12 +124,23 @@ def test_rate_change_withdraw_and_admin_review(tmp_path):
         kept = client.get(f"/api/admin/feedback/{down['id']}").json()
         assert kept["withdrawn"] and kept["status"] == "done"
         assert client.get("/api/admin/feedback").json()["stats"] == {"up": 1, "down": 0, "pending": 1}
-        # 撤销后重新点踩：沿用原记录。
+        # 撤销后重新点踩：沿用原记录，回到待处理，备注保留。
         login(client, "alice")
         client.put(path + "/feedback/3", json={"rating": "down"})
         login(client, "admin")
         assert client.get("/api/admin/feedback").json()["total"] == 2
-        assert not client.get(f"/api/admin/feedback/{down['id']}").json()["withdrawn"]
+        again = client.get(f"/api/admin/feedback/{down['id']}").json()
+        assert not again["withdrawn"] and again["status"] == "new" and again["admin_note"] == "已补规则"
+        # 已处理后员工改了原因：回到待处理；原样重复提交不改状态。
+        client.patch(f"/api/admin/feedback/{down['id']}", json={"status": "done", "admin_note": "已补规则"})
+        login(client, "alice")
+        client.put(path + "/feedback/3", json={"rating": "down"})
+        login(client, "admin")
+        assert client.get(f"/api/admin/feedback/{down['id']}").json()["status"] == "done"
+        login(client, "alice")
+        client.put(path + "/feedback/3", json={"rating": "down", "reasons": ["incomplete"]})
+        login(client, "admin")
+        assert client.get(f"/api/admin/feedback/{down['id']}").json()["status"] == "new"
 
 
 def test_answer_records_model_and_prompt_version(tmp_path):
