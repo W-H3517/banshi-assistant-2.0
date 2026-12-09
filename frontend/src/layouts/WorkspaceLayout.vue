@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { ChatDotRound, Collection, Plus, SwitchButton, Menu, EditPen, Tickets, Finished, ChatLineSquare } from '@element-plus/icons-vue'
+import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User } from '@element-plus/icons-vue'
 import type { Conversation } from '../api'
 import { guard } from '../feedback'
 import { clearSession, loadWorkspace } from '../session'
@@ -76,6 +76,9 @@ onMounted(() => guard(loadWorkspace))
         <button v-if="auth.isAdmin" :class="{ on: route.name === 'feedback' }" @click="router.push({ name: 'feedback' })">
           <el-icon><ChatLineSquare /></el-icon>回答反馈
         </button>
+        <button v-if="auth.isAdmin" :class="{ on: route.name === 'users' }" @click="router.push({ name: 'users' })">
+          <el-icon><User /></el-icon>用户管理
+        </button>
       </nav>
       <div class="history">
         <p v-if="!chat.conversations.length" class="empty">还没有对话，从第一个问题开始</p>
@@ -92,6 +95,7 @@ onMounted(() => guard(loadWorkspace))
       <div class="user-bar">
         <div class="avatar">{{ auth.user.name.slice(-1) }}</div>
         <div><strong>{{ auth.user.name }}</strong><small>{{ auth.isAdmin ? '管理员' : '普通员工' }}</small></div>
+        <el-button text :icon="Key" aria-label="修改密码" title="修改密码" @click="router.push({ name: 'password', query: { redirect: route.fullPath } })" />
         <el-button text :icon="SwitchButton" aria-label="退出登录" title="退出登录" @click="guard(logout)" />
       </div>
     </aside>
@@ -136,7 +140,9 @@ nav .el-icon { font-size: 18px; }
 .avatar { flex-shrink: 0; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-size: var(--fs-s); font-weight: 600; }
 .user-bar strong { display: block; font-size: var(--fs-s); font-weight: 600; }
 .user-bar small { font-size: var(--fs-xs); color: var(--text-3); }
-.user-bar .el-button { margin-left: auto; padding: 0 8px; font-size: 16px; }
+.user-bar .el-button { padding: 0 8px; font-size: 16px; }
+.user-bar .el-button:first-of-type { margin-left: auto; }
+.user-bar .el-button + .el-button { margin-left: 0; }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--surface); }
 .topbar { flex-shrink: 0; height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 24px; border-bottom: 1px solid var(--border); }

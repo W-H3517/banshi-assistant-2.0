@@ -6,15 +6,14 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
-from sqlalchemy import select
 
 import backend.app
 from backend.agent import create_agent, prompt_version
 from backend.app import create_app
 from backend.config import Settings
-from backend.db import Conversation, Database, User
+from backend.db import Conversation, Database
 from backend.indexing import INDEX_VERSION
-from tests.test_app import login, sse
+from tests.test_app import db_user, login, sse
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +46,7 @@ async def add_conversation(settings, username):
     db = Database(settings)
     await db.initialize()
     async with db.sessions.begin() as session:
-        user = await session.scalar(select(User).where(User.username == username))
+        user = await db_user(session, username)
         row = Conversation(user_id=user.id, model="deepseek-flash", transcript=TRANSCRIPT)
         session.add(row)
     await db.engine.dispose()

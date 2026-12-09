@@ -1,6 +1,7 @@
 import type { Rating } from './answerFeedback'
 
-export interface User { id: string; username: string; name: string; role: string }
+/** must_change_password：仍在用初始密码，须先改密码才能使用其他功能。 */
+export interface User { id: string; username: string; name: string; role: string; must_change_password: boolean }
 /** 制度来源：同一文件同一页一条；nodes 是本轮回答在该页检索或读取过的段落（阅读单元节点 ID）。 */
 export interface DocumentSource { kind: 'document'; id: string; title: string; page: number; nodes: string[] }
 export interface ExperienceSource { kind: 'experience'; id: string; title: string }
@@ -59,7 +60,7 @@ async function readResponse<T>(path: string, response: Response, signal: AbortSi
   // 已完整收到的响应体不受中止影响，所以读完后再核对一次：会话结束后的结果一律按中止处理。
   signal.throwIfAborted()
   // 只有需要有效登录的请求才会触发全局过期。登录与启动时的身份探测自行处理 401。
-  if (response.status === 401 && path !== '/login' && path !== '/me') {
+  if (response.status === 401 && path !== '/login' && path !== '/me' && path !== '/password') {
     window.dispatchEvent(new Event('session-expired'))
     // 过期处理已清空会话、中止本信号；按中止结束，调用方不再弹错误提示。
     signal.throwIfAborted()

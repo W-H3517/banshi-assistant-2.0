@@ -9,15 +9,11 @@ from sqlalchemy.exc import IntegrityError
 
 from ..config import ROOT
 from ..db import (
-    AnswerFeedback,
     Chunk,
-    Conversation,
     Document,
     DocumentIndex,
     Folder,
     SeedImport,
-    UploadBatch,
-    UploadItem,
     User,
 )
 from ..indexing import INDEX_VERSION, prepare_document
@@ -150,29 +146,6 @@ class Library:
             await session.commit()
         self.term_cache.clear()
         return True
-
-    async def reset_demo(self, user_id):
-        prepared = []
-        async with self.parse_lock:
-            for path in sorted(FIXTURES.glob("*.pdf")):
-                raw = path.read_bytes()
-                title, snapshot, vectors = await self.prepare(path.name, raw)
-                prepared.append((new_document(title, path.name, raw, snapshot, user_id),
-                                 snapshot, vectors))
-        if len(prepared) != 3:
-            raise ValueError("初始模拟制度应为三份，重置已取消")
-        async with self.upload_lock:
-            async with self.db.sessions.begin() as session:
-                for model in (AnswerFeedback, Conversation, Chunk, DocumentIndex, Document, Folder,
-                              UploadItem, UploadBatch, SeedImport):
-                    await session.execute(delete(model))
-                for document, snapshot, vectors in prepared:
-                    session.add(document)
-                    await session.flush()
-                    self.store_index(session, document, snapshot, vectors)
-                    session.add(SeedImport(sha256=document.sha256))
-            self.term_cache.clear()
-        return {"ok": True, "document_count": len(prepared)}
 
     async def documents(self, query=""):
         """资料列表；带关键词时按名称匹配优先，其后是正文命中的文件。"""
