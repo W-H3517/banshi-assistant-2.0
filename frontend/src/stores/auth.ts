@@ -19,6 +19,11 @@ export const useAuthStore = defineStore('auth', {
     async login(username: string, password: string) {
       this.user = await api<User>('/login', { method: 'POST', body: JSON.stringify({ username, password }) })
     },
+    async changePassword(oldPassword: string, newPassword: string) {
+      this.user = await api<User>('/password', {
+        method: 'POST', body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+      })
+    },
     async logout() {
       await api('/logout', { method: 'POST' })
     },

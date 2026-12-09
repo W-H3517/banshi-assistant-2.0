@@ -13,14 +13,56 @@ from sqlalchemy import select
 
 from backend.agent import create_agent
 from backend.app import create_app
+from backend.auth import password_problem
 from backend.chat import ChatService, owned
 from backend.config import Settings
-from backend.db import Chunk, Conversation, Database, SeedImport, User
+from backend.db import (
+    Chunk,
+    Conversation,
+    Database,
+    Login,
+    SeedImport,
+    User,
+    check_password,
+    password_hash,
+)
 from tests.pdf_helpers import make_pdf
+
+TEST_PASSWORD = "test-pass-2026"
+TEST_USERS = {"admin": ("制度管理员", "admin"), "alice": ("员工小林", "employee"),
+              "bob": ("员工小陈", "employee")}
+
+
+async def db_user(session, username):
+    """取测试账号，没有就按 TEST_USERS 新建（新库只有 admin）。"""
+    user = await session.scalar(select(User).where(User.username == username))
+    if user is None:
+        name, role = TEST_USERS[username]
+        user = User(username=username, name=name, role=role, password=password_hash(TEST_PASSWORD))
+        session.add(user)
+        await session.flush()
+    return user
+
+
+def ensure_user(client, username):
+    """测试账号：新库只有 admin；用固定的非初始密码，免去首次改密。"""
+    async def upsert():
+        async with client.app.state.db.sessions() as session:
+            user = await session.scalar(select(User).where(User.username == username))
+            if user is None:
+                name, role = TEST_USERS[username]
+                user = User(username=username, name=name, role=role, password="")
+                session.add(user)
+            if not check_password(TEST_PASSWORD, user.password or "x:"):
+                user.password = password_hash(TEST_PASSWORD)
+            user.must_change_password = False
+            await session.commit()
+    client.portal.call(upsert)
 
 
 def login(client, username="admin"):
-    response = client.post("/api/login", json={"username": username, "password": "demo12345"})
+    ensure_user(client, username)
+    response = client.post("/api/login", json={"username": username, "password": TEST_PASSWORD})
     assert response.status_code == 200
     return response.json()
 
@@ -124,41 +166,103 @@ def test_delete_documents_permissions_indexes_and_restart(tmp_path):
         assert client.get(f"/api/documents/{uploaded['id']}/file").status_code == 200
 
 
-def test_reset_demo_clears_all_users_and_documents_atomically(tmp_path, monkeypatch):
+def test_new_database_has_only_admin_who_must_change_initial_password(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        assert client.post("/api/login", json={"username": "alice", "password": "demo12345"}).status_code == 401
+        me = client.post("/api/login", json={"username": " admin ", "password": "demo12345"}).json()
+        assert me["must_change_password"] is True
+        assert client.get("/api/me").json()["must_change_password"] is True
+        refused = client.get("/api/documents")
+        assert refused.status_code == 403 and refused.json()["detail"] == "请先修改初始密码"
+        change = {"old_password": "demo12345", "new_password": "admin"}
+        assert password_problem("zhangsan", " ZhangSan") == "密码不能与账号相同"
+        for new, detail in [("short", "密码至少 8 位"), ("demo12345", "不能使用初始测试密码")]:
+            response = client.post("/api/password", json={**change, "new_password": new})
+            assert response.json()["detail"] == detail
+        assert client.post("/api/password", json={"old_password": "wrong", "new_password": "admin-2026"}
+                           ).json()["detail"] == "原密码不正确"
+        assert client.post("/api/password", json={**change, "new_password": "admin-2026"}
+                           ).json()["must_change_password"] is False
+        assert client.get("/api/documents").status_code == 200
+
+
+def test_old_database_gets_column_and_demo_password_forces_change(tmp_path):
     settings = Settings(data_dir=tmp_path)
     with TestClient(create_app(settings)) as client:
-        endpoint = "/api/admin/reset-demo"
-        assert client.post(endpoint).status_code == 401
-        login(client, "alice")
-        alice_chat = client.post("/api/conversations").json()["id"]
-        assert client.post(endpoint).status_code == 403
-        login(client)
-        admin_chat = client.post("/api/conversations").json()["id"]
-        uploaded = client.post("/api/documents", files={
-            "file": ("真实制度.pdf", make_pdf(["真实制度\n保留到重置成功。"]), "application/pdf"),
-        }).json()
-        before = client.get("/api/documents").json()
-        embeddings = client.app.state.db.knowledge.embeddings
-
-        def fail(*args):
-            raise RuntimeError("模拟索引失败")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(embeddings, "passages", fail)
-            assert client.post(endpoint).status_code == 503
-        assert client.get("/api/documents").json() == before
-        assert client.get(f"/api/conversations/{admin_chat}").status_code == 200
-        assert client.post(endpoint).json() == {"ok": True, "document_count": 3}
-        assert client.get("/api/conversations").json() == []
-        assert client.get(f"/api/documents/{uploaded['id']}/file").status_code == 404
-        docs = client.get("/api/documents").json()
-        assert {doc["filename"] for doc in docs} == {"travel.pdf", "training.pdf", "purchase.pdf"}
-        login(client, "alice")
-        assert client.get("/api/conversations").json() == []
-        assert client.get(f"/api/conversations/{alice_chat}").status_code == 404
+        async def old_schema():
+            async with client.app.state.db.engine.begin() as connection:
+                await connection.exec_driver_sql("ALTER TABLE users DROP COLUMN must_change_password")
+                await connection.exec_driver_sql(
+                    "INSERT INTO users (id, username, name, role, password) VALUES (?, ?, ?, ?, ?)",
+                    ("bob-id", "bob", "员工小陈", "employee", password_hash("demo12345")))
+        client.portal.call(old_schema)
     with TestClient(create_app(settings)) as client:
+        assert client.post("/api/login", json={"username": "bob", "password": "demo12345"}
+                           ).json()["must_change_password"] is True
+        assert client.get("/api/conversations").status_code == 403
+
+
+def test_password_change_signs_out_other_browsers_only(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client, "alice")
+        other = client.cookies["banshi_session"]
+        login(client, "alice")
+        assert client.post("/api/password", json={
+            "old_password": TEST_PASSWORD, "new_password": "alice-new-pass"}).status_code == 200
+        assert client.get("/api/me").json()["username"] == "alice"
+        current = client.cookies["banshi_session"]
+        client.cookies.clear()
+        client.cookies.set("banshi_session", other)
+        assert client.get("/api/me").status_code == 401
+        client.cookies.clear()
+        client.cookies.set("banshi_session", current)
+        assert client.get("/api/me").status_code == 200
+
+
+def test_login_lockout_after_repeated_failures(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        ensure_user(client, "alice")
+        bad = {"username": "alice", "password": "wrong-pass"}
+        details = [client.post("/api/login", json=bad).json()["detail"] for _ in range(7)]
+        assert details[0] == "账号或密码错误" and details[-1] == "账号或密码错误，再错 1 次将锁定 15 分钟"
+        assert client.post("/api/login", json=bad).status_code == 401
+        locked = client.post("/api/login", json={"username": "alice", "password": TEST_PASSWORD})
+        assert locked.status_code == 429 and "账号已锁定" in locked.json()["detail"]
+        # 锁定只针对该账号。
+        ensure_user(client, "bob")
+        assert client.post("/api/login", json={"username": "bob", "password": TEST_PASSWORD}).status_code == 200
+        guard = client.app.state.login_guard
+        guard.failures["alice"] = (8, 1)
+        assert client.post("/api/login", json={"username": "alice", "password": TEST_PASSWORD}).status_code == 200
+        guard.attempts.clear()
+        for _ in range(20):
+            client.post("/api/login", json=bad | {"username": "nobody"})
+        assert client.post("/api/login", json=bad | {"username": "other"}).status_code == 429
+
+
+def test_session_renews_after_a_day_and_expired_logins_are_cleaned(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
         login(client)
-        assert client.get("/api/documents").json() == docs
+        first = client.get("/api/me")
+        assert "banshi_session" not in first.headers.get("set-cookie", "")
+        assert first.headers["X-Frame-Options"] == "SAMEORIGIN"
+
+        async def age(seconds):
+            async with client.app.state.db.sessions() as session:
+                rows = list(await session.scalars(select(Login)))
+                for row in rows:
+                    row.expires -= seconds
+                await session.commit()
+                return [row.expires for row in rows]
+
+        old = client.portal.call(age, 2 * 86400)
+        renewed = client.get("/api/conversations")
+        assert "banshi_session=" in renewed.headers["set-cookie"]
+        assert client.portal.call(age, 0)[0] > old[0] + 86400
+        client.portal.call(age, 8 * 86400)
+        assert client.get("/api/me").status_code == 401
+        login(client)
+        assert len(client.portal.call(age, 0)) == 1
 
 
 def test_existing_database_records_seed_imports_without_duplicates(tmp_path):
@@ -314,7 +418,7 @@ async def test_stop_and_concurrent_turn_protect_history(tmp_path):
 
     service = ChatService(db, settings, lambda *args: SimpleNamespace(run=slow_run))
     async with db.sessions() as session:
-        user = await session.scalar(select(User).where(User.username == "alice"))
+        user = await db_user(session, "alice")
         conversation = Conversation(user_id=user.id, model=settings.model,
                                     transcript=[{"role": "assistant", "text": "已保存"}])
         session.add(conversation)
@@ -425,10 +529,6 @@ def test_folders_rename_move_and_delete_rules(tmp_path):
         login(client, "alice")
         assert [f["name"] for f in client.get("/api/folders").json()] == ["人事"]
         assert client.delete(f"/api/folders/{a['id']}").status_code == 403
-        login(client)
-        assert client.post("/api/admin/reset-demo").status_code == 200
-        assert client.get("/api/folders").json() == []
-        assert client.get("/api/document-batches").json() == []
 
 
 def test_turn_without_opening_search_sends_prompt_to_model(tmp_path):

@@ -15,6 +15,7 @@ export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/login', name: 'login', component: () => import('./views/LoginView.vue') },
+    { path: '/password', name: 'password', component: () => import('./views/PasswordView.vue') },
     {
       path: '/',
       component: () => import('./layouts/WorkspaceLayout.vue'),
@@ -57,7 +58,12 @@ router.beforeEach(async to => {
   const auth = useAuthStore()
   if (!auth.restored) await auth.restore()
   if (to.name === 'login') return auth.user ? { name: 'chat' } : true
-  if (!auth.user) return { name: 'login' }
+  // 未登录时记下原地址，登录后回到这里。
+  if (!auth.user) return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
+  // 仍在用初始密码时只能停在改密码页。
+  if (auth.user.must_change_password && to.name !== 'password') {
+    return { name: 'password', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
+  }
   if (to.meta.admin && !auth.isAdmin) return { name: 'chat' }
   return true
 })

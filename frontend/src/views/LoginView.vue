@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { isAbortError } from '../api'
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ChatDotRound, Opportunity, Reading } from '@element-plus/icons-vue'
 import { useAuthStore } from '../stores/auth'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
-const username = ref('admin')
+const username = ref('')
 const password = ref('')
 const signingIn = ref(false)
-const loginError = ref('')
+const loginError = ref(route.query.expired ? '登录已过期，请重新登录' : '')
 const features = [
   { icon: ChatDotRound, title: '办事问答', text: '说清要办什么，助手查制度、问细节，给出步骤与材料' },
   { icon: Reading, title: '回答可核对', text: '每条依据都能点开原文，定位并高亮到具体段落' },
@@ -22,7 +23,8 @@ async function login() {
   signingIn.value = true; loginError.value = ''
   try {
     await auth.login(username.value, password.value)
-    await router.replace({ name: 'chat' })
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    await router.replace(redirect.startsWith('/') ? redirect : { name: 'chat' })
   } catch (error) { if (!isAbortError(error)) loginError.value = (error as Error).message }
   finally { signingIn.value = false }
 }
@@ -54,7 +56,7 @@ async function login() {
         <el-input id="password" v-model="password" size="large" type="password" show-password autocomplete="current-password" placeholder="输入密码" />
         <p v-if="loginError" class="error" role="alert">{{ loginError }}</p>
         <el-button class="submit" type="primary" size="large" native-type="submit" :loading="signingIn">登录</el-button>
-        <div class="tip">本地测试账号：admin / alice / bob<br>初始密码见项目 README</div>
+        <div class="tip">没有账号或忘记密码，请联系管理员</div>
       </form>
     </section>
   </main>
