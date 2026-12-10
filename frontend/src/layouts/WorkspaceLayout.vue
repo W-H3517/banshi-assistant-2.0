@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User } from '@element-plus/icons-vue'
+import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User, Flag } from '@element-plus/icons-vue'
 import type { Conversation } from '../api'
 import { guard } from '../feedback'
 import { clearSession, loadWorkspace } from '../session'
@@ -75,6 +75,9 @@ onMounted(() => guard(loadWorkspace))
         </button>
         <button v-if="auth.isStaff" :class="{ on: route.name === 'feedback' }" @click="router.push({ name: 'feedback' })">
           <el-icon><ChatLineSquare /></el-icon>回答反馈
+        </button>
+        <button v-if="auth.isStaff" :class="{ on: route.name === 'chunk-marks' }" @click="router.push({ name: 'chunk-marks' })">
+          <el-icon><Flag /></el-icon>片段标记
         </button>
         <button v-if="auth.isSuper" :class="{ on: route.name === 'users' }" @click="router.push({ name: 'users' })">
           <el-icon><User /></el-icon>用户管理

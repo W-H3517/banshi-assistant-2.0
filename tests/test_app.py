@@ -17,7 +17,7 @@ from backend.auth import password_problem
 from backend.chat import ChatService, owned
 from backend.config import Settings
 from backend.db import (
-    USER_COLUMNS,
+    ADDED_COLUMNS,
     Chunk,
     Conversation,
     Database,
@@ -192,8 +192,9 @@ def test_old_database_gets_column_and_demo_password_forces_change(tmp_path):
     with TestClient(create_app(settings)) as client:
         async def old_schema():
             async with client.app.state.db.engine.begin() as connection:
-                for column in USER_COLUMNS:
-                    await connection.exec_driver_sql(f"ALTER TABLE users DROP COLUMN {column}")
+                for table, columns in ADDED_COLUMNS.items():
+                    for column in columns:
+                        await connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {column}")
                 await connection.exec_driver_sql(
                     "INSERT INTO users (id, username, name, role, password) VALUES (?, ?, ?, ?, ?)",
                     ("bob-id", "bob", "员工小陈", "employee", password_hash("demo12345")))
@@ -202,6 +203,8 @@ def test_old_database_gets_column_and_demo_password_forces_change(tmp_path):
         assert client.post("/api/login", json={"username": "bob", "password": "demo12345"}
                            ).json()["must_change_password"] is True
         assert client.get("/api/conversations").status_code == 403
+        # 旧库的检索片段补上“不参与检索”列后照常可搜。
+        assert client.portal.call(client.app.state.db.knowledge.search, "差旅")
 
 
 def test_password_change_signs_out_other_browsers_only(tmp_path):
