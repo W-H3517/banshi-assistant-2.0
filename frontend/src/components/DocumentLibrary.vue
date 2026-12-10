@@ -275,10 +275,11 @@ onMounted(() => guard(() => library.load()))
 <style scoped>
 .file { color: var(--doc); font-size: 18px; }
 .dir { color: var(--el-color-warning); font-size: 18px; }
-.folder-row { font-size: var(--fs-xs); color: var(--text-2); }
+.folder-row { flex-wrap: wrap; row-gap: 2px; font-size: var(--fs-xs); color: var(--text-2); }
 .folder-row .el-button { font-size: var(--fs-xs); }
 .folder-row .el-button + .el-button { margin-left: -2px; }
-.folder-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 路径单独占一行，太长就换行；按钮在下一行，不会被挤掉。 */
+.folder-now { flex: 1 1 100%; min-width: 0; line-height: 1.6; word-break: break-all; }
 .doc-tree { background: transparent; }
 .doc-tree :deep(.el-tree-node__content) { height: 32px; }
 .tree-node { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding-right: 8px; }
