@@ -33,7 +33,28 @@ def duplicate_message(location):
 
 # 普通员工在切分预览里能看到的片段字段；其余为管理员诊断信息。
 READER_FIELDS = ("ordinal", "node_id", "parent_id", "title", "chapter", "source", "pages",
-                 "content", "regions", "row", "row_node_id", "header_pages")
+                 "content", "context", "body", "scanned", "regions", "row", "row_node_id", "header_pages")
+# 表格片段开头的抬头行；“所属”即路径，预览里已单独显示，不再重复。
+TABLE_HEAD = ("表格：", "所属：", "说明：", "单位：")
+
+
+def split_display(chunk, units):
+    """把片段文字拆成上文（帽句、表名单位等抬头）和正文，供预览分开显示；入库文字不变。"""
+    content = chunk["content"]
+    if "row" in chunk:
+        head, _, body = content.partition("\n")
+        return head, body
+    if chunk["kind"] == "table":
+        lines = content.split("\n")
+        count = next((i for i, line in enumerate(lines) if not line.startswith(TABLE_HEAD)), len(lines))
+        head = [line for line in lines[:count] if not line.startswith("所属：")]
+        return "\n".join(head), "\n".join(lines[count:])
+    unit = units.get(chunk["unit_id"], {})
+    if "lead_unit_id" in unit:
+        lead = units[unit["lead_unit_id"]]["content"].strip() + "\n"
+        if content.startswith(lead):
+            return lead.strip(), content[len(lead):]
+    return "", content
 
 
 class DuplicateDocument(ValueError):
@@ -174,13 +195,14 @@ class Library:
 
         所有登录用户都能看片段的正文、所属和位置；diagnostics 为真（管理员）时另带
         token 数、阅读边界、定位状态等诊断信息。parent_id 用于把整表的引用对应到各行片段。
+        context/body 是片段文字拆出的上文与正文；scanned 表示片段含扫描识别（OCR）页的文字。
         """
         async with self.db.sessions() as session:
             document = await session.get(Document, document_id)
             if document is None:
                 return None
-            version, meta, nodes = (await session.execute(select(
-                DocumentIndex.version, DocumentIndex.meta, DocumentIndex.nodes,
+            version, meta, nodes, units = (await session.execute(select(
+                DocumentIndex.version, DocumentIndex.meta, DocumentIndex.nodes, DocumentIndex.units,
             ).where(DocumentIndex.document_id == document_id))).one()
             chunks = (await session.execute(select(
                 Chunk.ordinal, Chunk.node_id, Chunk.content, Chunk.detail,
@@ -194,6 +216,11 @@ class Library:
                   **({"row_node_id": row_nodes[chunk.node_id, chunk.detail["row"]]}
                      if "row" in chunk.detail else {})}
                  for chunk in chunks]
+        units = {unit["id"]: unit for unit in units}
+        ocr_pages = set(meta["ocr_pages"])
+        for item in items:
+            item["context"], item["body"] = split_display(item, units)
+            item["scanned"] = bool(ocr_pages.intersection(item["pages"]))
         result = {"pages": meta["pages"], "ocr_pages": meta["ocr_pages"], "warnings": meta["warnings"],
                   "document": public_document(document)}
         if diagnostics:

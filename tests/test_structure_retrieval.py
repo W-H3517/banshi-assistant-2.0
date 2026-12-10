@@ -147,6 +147,12 @@ def test_small_table_hit_returns_whole_table_and_query_table_finds_rows(app_clie
     preview = client.get(f"/api/documents/{document_id}/chunk-preview").json()
     # 查表引用的行节点可在切分预览中对应到该行片段，供证据栏高亮。
     assert [c["row"] for c in preview["chunks"] if c.get("row_node_id") == row["node_id"]] == [3]
+    # 行片段的表名与单位作为上文，正文只留本行字段；整表片段去掉与路径重复的“所属”行。
+    row_chunk = next(c for c in preview["chunks"] if c.get("row") == 3)
+    assert row_chunk["context"] + "\n" + row_chunk["body"] == row_chunk["content"]
+    assert "City B" in row_chunk["body"] and "City B" not in row_chunk["context"]
+    assert not any("所属：" in c["context"] or "所属：" in c["body"] for c in preview["chunks"])
+    assert not any(c["scanned"] for c in preview["chunks"])
     single = client.portal.call(kb.read, row["node_id"])
     assert single["pagination_complete"] and "400" in single["items"][0]["content"]
     assert "500" not in single["items"][0]["content"]

@@ -118,6 +118,7 @@ def test_scanned_upload_preview_search_restart_and_delete(tmp_path, monkeypatch)
         assert len(calls) == 2 and document['chunk_count'] == 2
         preview = client.get(path+'/chunk-preview').json()
         assert preview['version'] == INDEX_VERSION and preview['ocr_pages'] == [1, 2]
+        assert all(c['scanned'] for c in preview['chunks'])
         assert client.get(path+'/file').content == raw
         assert client.get(path+'/chunk-preview').json() == preview and len(calls) == 2
         hits = client.portal.call(client.app.state.db.knowledge.search, '完整材料', document['id'])
