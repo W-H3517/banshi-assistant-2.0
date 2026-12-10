@@ -29,8 +29,8 @@ async def rebuild(db, settings):
     prepared = []
     for number, (document_id, filename, digest, raw) in enumerate(originals, 1):
         print(f"[{number}/{len(originals)}] 解析及建立向量：{filename}", flush=True)
-        title, snapshot, vectors = await kb.prepare(filename, raw)
-        prepared.append((document_id, digest, title, snapshot, vectors))
+        _, snapshot, vectors = await kb.prepare(filename, raw)
+        prepared.append((document_id, digest, snapshot, vectors))
     async with db.sessions() as session:
         # SQLite 显式写事务，避免检查与替换之间有上传/删除穿插；异常（含删除后的异常）均回滚。
         await session.execute(text("BEGIN IMMEDIATE"))
@@ -45,9 +45,9 @@ async def rebuild(db, settings):
             await session.execute(delete(DocumentIndex))
             for legacy in LEGACY_TABLES:
                 await session.execute(text(f"DROP TABLE IF EXISTS {legacy}"))
-            for document_id, _, title, snapshot, vectors in prepared:
+            # 显示名由管理员维护，重建不改；只换片段和索引。
+            for document_id, _, snapshot, vectors in prepared:
                 document = documents[document_id]
-                document.title = title
                 document.preview = snapshot["chunks"][0]["content"][:160]
                 KnowledgeBase.store_index(session, document, snapshot, vectors)
             # 片段 ID 全部换新：标记按正文重新挂上，对不上的标为失效。

@@ -1,10 +1,13 @@
-"""资料库目录：新建、改名、移动、删除空目录，以及按上传文件夹的相对路径建目录。"""
+"""资料库目录：新建、改名、移动、删除空目录，按上传文件夹的相对路径建目录，以及制度的显示名。"""
+
+from pathlib import Path
 
 from sqlalchemy import func, select
 
 from ..db import Document, Folder, UploadItem
 
 MAX_NAME = 100
+MAX_TITLE = 200
 ACTIVE_UPLOADS = ("waiting", "queued", "parsing")
 
 
@@ -19,6 +22,20 @@ def clean_folder_name(name):
     if len(name) > MAX_NAME:
         raise FolderError(f"目录名不能超过 {MAX_NAME} 个字")
     return name
+
+
+def default_title(filename):
+    """默认显示名：原始文件名去掉 .pdf。"""
+    return Path(filename).stem
+
+
+def clean_title(title):
+    title = " ".join((title or "").split())
+    if "/" in title or "\\" in title:
+        raise FolderError("显示名不能包含 / 或 \\")
+    if len(title) > MAX_TITLE:
+        raise FolderError(f"显示名不能超过 {MAX_TITLE} 个字")
+    return title
 
 
 def public_folder(folder):
@@ -114,6 +131,23 @@ class Folders:
             await require_folder(session, folder_id)
             document.folder_id = folder_id
             await session.commit()
+
+    async def rename_document(self, document_id, title):
+        """改显示名；原始文件名不变。留空恢复为原始文件名去掉 .pdf；同一目录下不能重名。"""
+        async with self.upload_lock, self.db.sessions() as session:
+            document = await session.get(Document, document_id)
+            if document is None:
+                raise LookupError("制度不存在")
+            title = clean_title(title) or default_title(document.filename)
+            same = await session.scalar(select(Document.id).where(
+                Document.folder_id.is_(None) if document.folder_id is None
+                else Document.folder_id == document.folder_id,
+                Document.title == title, Document.id != document_id).limit(1))
+            if same:
+                raise FolderError(f"该目录下已有显示名为“{title}”的制度")
+            document.title = title
+            await session.commit()
+            return title
 
     @staticmethod
     async def ensure_path(session, parent_id, names):

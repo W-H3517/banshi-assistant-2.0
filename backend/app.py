@@ -75,6 +75,12 @@ class DocumentMove(BaseModel):
     folder_id: str | None = None
 
 
+class DocumentTitle(BaseModel):
+    """显示名；留空恢复为原始文件名去掉 .pdf。"""
+
+    title: str = Field(max_length=500)
+
+
 class BatchBody(BaseModel):
     """folder_id 为放入的目录（None 为根目录）；paths 为所选文件在文件夹中的相对路径。"""
 
@@ -256,6 +262,12 @@ def create_app(settings=None, *, agent_factory=create_agent):
         require_staff(user, "移动制度")
         await folder_call(app.state.db.knowledge.move_document(document_id, body.folder_id))
         return {"ok": True}
+
+    @app.put("/api/documents/{document_id}/title")
+    async def rename_document(document_id: str, body: DocumentTitle, user: UserDep):
+        """改显示名：检索结果、引用和资料库里用它；原始文件名和片段不变，无需重建索引。"""
+        require_staff(user, "修改制度显示名")
+        return {"title": await folder_call(app.state.db.knowledge.rename_document(document_id, body.title))}
 
     @app.post("/api/documents", status_code=201)
     async def upload(file: UploadFile, user: UserDep, folder_id: Annotated[str | None, Form()] = None):

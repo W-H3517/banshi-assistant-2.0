@@ -5,6 +5,7 @@ import { Document as DocumentIcon, Folder as FolderIcon, FolderAdd, Search, TopR
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, sessionSignal, type Document, type Folder } from '../api'
 import { day } from '../experience'
+import { docTip, suggestTitle } from '../documentTitle'
 import { guard, showError } from '../feedback'
 import { useAuthStore } from '../stores/auth'
 import { useLibraryStore } from '../stores/library'
@@ -164,6 +165,30 @@ async function move() {
   })
 }
 
+/** 正在改显示名的制度；显示名只影响展示和检索返回，原始文件名不变。 */
+const renaming = ref<Document | null>(null)
+const newTitle = ref('')
+const savingTitle = ref(false)
+const suggested = computed(() => renaming.value ? suggestTitle(renaming.value.filename) : '')
+function startRename() {
+  if (!opened.value) return
+  renaming.value = opened.value
+  newTitle.value = opened.value.title
+}
+async function saveTitle() {
+  const doc = renaming.value
+  if (!doc) return
+  savingTitle.value = true
+  try {
+    const { title } = await api<{ title: string }>(`/documents/${doc.id}/title`, { method: 'PUT', body: JSON.stringify({ title: newTitle.value }) })
+    if (opened.value?.id === doc.id) opened.value = { ...opened.value, title }
+    renaming.value = null
+    await library.load()
+    ElMessage.success('显示名已保存，检索结果和引用即时使用新名称')
+  } catch (error) { showError(error) }
+  finally { savingTitle.value = false }
+}
+
 async function remove() {
   const doc = opened.value
   if (!doc) return
@@ -219,7 +244,7 @@ onMounted(() => guard(() => library.load()))
             v-for="doc in library.documents" :key="doc.id" class="list-item" :class="{ on: doc.id === id }"
             @click="emit('select', doc.id, doc.match_page)"
           >
-            <div class="item-title"><el-icon class="file"><DocumentIcon /></el-icon><span>{{ doc.title }}</span></div>
+            <div class="item-title" :title="docTip(doc)"><el-icon class="file"><DocumentIcon /></el-icon><span>{{ doc.title }}</span></div>
             <div class="item-meta">
               {{ doc.folder_id ? library.paths.get(doc.folder_id) : '根目录' }} · {{ doc.page_count }} 页<template v-if="doc.match_page"> · 第 {{ doc.match_page }} 页命中</template>
             </div>
@@ -234,7 +259,7 @@ onMounted(() => guard(() => library.load()))
           <template #default="{ data }">
             <span class="tree-node" :class="{ target: !data.doc && (data.folder?.id ?? null) === folderId }">
               <el-icon :class="data.doc ? 'file' : 'dir'"><DocumentIcon v-if="data.doc" /><FolderIcon v-else /></el-icon>
-              <span class="tree-label" :title="data.label">{{ data.label }}</span>
+              <span class="tree-label" :title="data.doc ? docTip(data.doc) : data.label">{{ data.label }}</span>
               <span v-if="data.doc" class="tree-meta">{{ data.doc.page_count }} 页</span>
             </span>
           </template>
@@ -250,10 +275,11 @@ onMounted(() => guard(() => library.load()))
         <header class="pane-head">
           <span class="kind-tag document">制度</span>
           <div class="pane-title">
-            <h2>{{ opened?.title || '制度原文' }}</h2>
+            <h2 :title="opened?.title">{{ opened?.title || '制度原文' }}</h2>
             <p v-if="opened">{{ opened.folder_id ? library.paths.get(opened.folder_id) + ' · ' : '' }}{{ opened.filename }} · {{ opened.page_count }} 页 · {{ opened.chunk_count }} 个检索片段 · {{ day(opened.created_at) }} 上传</p>
           </div>
           <a class="el-button el-button--small" :href="fileUrl" target="_blank" rel="noopener noreferrer"><el-icon><TopRight /></el-icon><span>新窗口打开</span></a>
+          <el-button v-if="auth.isStaff" size="small" :disabled="!opened" @click="startRename">改显示名</el-button>
           <el-button v-if="auth.isStaff" size="small" :disabled="!opened" @click="startMove('document')">移动</el-button>
           <el-button v-if="auth.isStaff" size="small" type="danger" plain :loading="deleting" :disabled="!opened" @click="remove">删除制度</el-button>
         </header>
@@ -262,6 +288,18 @@ onMounted(() => guard(() => library.load()))
       <div v-else class="pane-empty"><el-empty description="从左侧选择一份制度" /></div>
     </section>
 
+    <el-dialog :model-value="!!renaming" title="改显示名" width="min(480px, 92vw)" @update:model-value="renaming = null">
+      <el-input v-model="newTitle" maxlength="200" show-word-limit placeholder="留空则恢复为原始文件名" @keyup.enter="saveTitle" />
+      <p class="rename-note">原始文件名：{{ renaming?.filename }}（不会改变，上传查重按文件内容）</p>
+      <p v-if="suggested && suggested !== newTitle" class="rename-note">
+        建议：<el-button link type="primary" @click="newTitle = suggested">{{ suggested }}</el-button>
+      </p>
+      <p class="rename-note">显示名用于资料库、检索结果和回答引用，改后即时生效，不需要重建索引。</p>
+      <template #footer>
+        <el-button @click="renaming = null">取消</el-button>
+        <el-button type="primary" :loading="savingTitle" @click="saveTitle">保存</el-button>
+      </template>
+    </el-dialog>
     <el-dialog :model-value="!!moving" :title="`移动“${moving?.name}”`" width="min(420px, 92vw)" @update:model-value="moving = null">
       <el-tree-select v-model="moveTarget" :data="folderOptions" check-strictly default-expand-all :render-after-expand="false" style="width: 100%" />
       <template #footer>
@@ -286,4 +324,5 @@ onMounted(() => guard(() => library.load()))
 .tree-node.target .tree-label { font-weight: 600; }
 .tree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-meta { margin-left: auto; flex-shrink: 0; font-size: var(--fs-xs); color: var(--text-3); }
+.rename-note { margin: 8px 0 0; font-size: var(--fs-s); color: var(--text-2); line-height: 1.6; word-break: break-all; }
 </style>
