@@ -135,3 +135,17 @@ def test_article_reference_followed_by_punctuation_is_not_a_title():
         (80, '第十一条采购文件由办公室归档。'),
     ]), '')
     assert [s['title'] for s in parsed['sections']] == ['第十条', '第十一条']
+
+
+def test_article_numbers_out_of_sequence_are_citations_unless_indented():
+    """条号不接着上一条递增且行首未缩进时是折行的引用；从第一条重新编号或首行缩进时仍是新条款。"""
+    parsed = assemble_document(ocr_pages([
+        (80, '第八十条采购人员与供应商有利害关系的，按'),
+        (50, '第九条执行回避。'),
+        (80, '第八十二条本办法自印发之日起施行。'),   # 跳号但首行缩进，仍是新条款
+        (50, '第一条附件制度从第一条重新编号。'),
+        (50, '第二条附件制度第二条。'),
+    ]), '')
+    assert [s['title'] for s in parsed['sections'] if s['kind'] == 'article'] == [
+        '第八十条', '第八十二条', '第一条', '第二条']
+    assert parsed['sections'][0]['content'] == '第八十条采购人员与供应商有利害关系的，按第九条执行回避。'

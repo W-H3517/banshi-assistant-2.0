@@ -62,6 +62,28 @@ def item_marker(text):
     return None
 
 
+DIGITS = {**{c: i for i, c in enumerate("零一二三四五六七八九")}, "〇": 0, "两": 2}
+UNITS = {"十": 10, "百": 100, "千": 1000}
+
+
+def article_number(text):
+    """“第…条”的条号数值，如“第一百零五条”为 105；不是条标题时返回 None。"""
+    match = ARTICLE.match(text)
+    if not match:
+        return None
+    digits = re.sub(r"[第条\s]", "", match[1])
+    if digits.isdigit():
+        return int(digits)
+    total, value = 0, 0
+    for char in digits:
+        if char in UNITS:
+            total += (value or 1) * UNITS[char]
+            value = 0
+        else:
+            value = DIGITS[char]
+    return total + value
+
+
 def article_label(text):
     """正式条号取“第…条”；编号问答取到问号，编号短句取到首个句号。"""
     match = ARTICLE.match(text)

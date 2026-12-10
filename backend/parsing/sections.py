@@ -10,6 +10,7 @@ from .markers import (
     PAGE_NUMBER,
     TOC_ENTRY,
     article_label,
+    article_number,
     heading_level,
     item_marker,
 )
@@ -117,11 +118,21 @@ def assemble_document(pages, title):
             return " "
         return ""
 
+    last_article = None  # 上一个正式条款的条号
+
+    def article_start(block):
+        """行首“第…条”是否新条款：条号接着上一条递增、从第一条重新编号（如附件里的另一份制度）或本行首行缩进；
+        否则是正文里折行到行首的条文引用（如第八十条后的“第九条”）。"""
+        number = article_number(block["text"])
+        if number is None or block["id"] in cited:
+            return False
+        return last_article is None or number in (last_article + 1, 1) or indented(block)
+
     def structural(block, text):
         return (block["kind"] in ("table", "document_title")
                 or (bool(title) and "".join(text.split()) == "".join(title.split()))
                 or heading_level(text) in (0, 1, 2)
-                or ARTICLE.match(text) and block["id"] not in cited
+                or article_start(block)
                 or EFFECT_START.search(text) or re.match(r"^附件\s*[:：]", text))
 
     def next_item_follows(index):
@@ -184,7 +195,9 @@ def assemble_document(pages, title):
         elif heading_level(text) is not None:
             begin(text, "heading")
             append(block)
-        elif (label := article_label(text)) and block["id"] not in cited:
+        elif (label := article_label(text)) and (not ARTICLE.match(text) or article_start(block)):
+            if ARTICLE.match(text):
+                last_article = article_number(text)
             begin(label, "article")
             append(block)
         elif EFFECT_START.search(text):
