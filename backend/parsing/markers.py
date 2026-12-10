@@ -3,8 +3,7 @@
 import re
 
 NUMBER = r"[零〇一二三四五六七八九十百千两\d]+"
-# 条号后紧跟标点或“第…款”“规定”“的”时是句中引用（如“…实施条例》第九条，院采购人员…”折行到行首），不是条标题。
-ARTICLE = re.compile(rf"^(第\s*{NUMBER}\s*条)(?![，,、。；;：:）)》」”]|第|规定|的)(.*)$", re.DOTALL)
+ARTICLE = re.compile(rf"^(第\s*{NUMBER}\s*条)(.*)$", re.DOTALL)
 ANNEX = re.compile(r"^附件\s*\d+\s*$")
 PAGE_NUMBER = re.compile(r"^(?:[-—–]\s*\d+\s*[-—–]|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$")
 TOC_ENTRY = re.compile(r"(?:\.{5,}|…{2,}|·{5,})\s*\d+\s*$")

@@ -2,7 +2,6 @@
 
 import re
 from collections import Counter
-from itertools import pairwise
 
 from .markers import (
     ARTICLE,
@@ -75,9 +74,6 @@ def judge_boundary(section):
 
 def assemble_document(pages, title):
     blocks, removed = exclude_blocks(pages)
-    # 上一行以书名号结尾时，行首“第…条”是折行的条文引用（“依据《…条例》/第九条院采购人员…”），不另起条款。
-    cited = {block["id"] for previous, block in pairwise(blocks)
-             if previous["text"].rstrip().endswith(("》", "〉")) and ARTICLE.match(block["text"])}
     margins = left_margins(pages)
     sections, current = [], None
 
@@ -124,7 +120,7 @@ def assemble_document(pages, title):
         """行首“第…条”是否新条款：条号接着上一条递增、从第一条重新编号（如附件里的另一份制度）或本行首行缩进；
         否则是正文里折行到行首的条文引用（如第八十条后的“第九条”）。"""
         number = article_number(block["text"])
-        if number is None or block["id"] in cited:
+        if number is None:
             return False
         return last_article is None or number in (last_article + 1, 1) or indented(block)
 

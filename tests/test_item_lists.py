@@ -127,7 +127,7 @@ def test_cited_article_number_at_line_start_does_not_split():
     assert [s['cap_id'] for s in items] == [articles[0]['id']] * 2
 
 
-def test_article_reference_followed_by_punctuation_is_not_a_title():
+def test_out_of_sequence_article_references_at_line_start_are_not_titles():
     parsed = assemble_document(ocr_pages([
         (80, '第十条采购需求按以下要求编制。'),
         (50, '第九条规定的情形除外。'),
