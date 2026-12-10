@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from .markers import (
+    ANNEX,
     ARTICLE,
     EFFECT_START,
     PAGE_NUMBER,
@@ -131,8 +132,15 @@ def assemble_document(pages, title):
                 or article_start(block)
                 or EFFECT_START.search(text) or re.match(r"^附件\s*[:：]", text))
 
+    def same_row(a, b):
+        """两块在同一页、竖直方向重叠过半，即原文同一行。"""
+        if a["page"] != b["page"] or not a.get("bbox") or not b.get("bbox"):
+            return False
+        overlap = min(a["bbox"][3], b["bbox"][3]) - max(a["bbox"][1], b["bbox"][1])
+        return overlap > min(a["bbox"][3] - a["bbox"][1], b["bbox"][3] - b["bbox"][1]) / 2
+
     def title_line(block):
-        """附件制度标题行：短、不成句、无编号，且不是条款、章节等结构标记。"""
+        """附件标识后的标题行：短、不成句、无编号，且不是条款、章节等结构标记。"""
         text = block["text"]
         return (block["kind"] == "text" and len(text) <= 40
                 and not re.search(r"[。！？；;：:，,]", text)
@@ -195,11 +203,15 @@ def assemble_document(pages, title):
             if current is None or current["kind"] != "document_title":
                 begin(title or text, "document_title")
             append(block)
-        elif (re.fullmatch(r"附件\s*\d*\s*[:：]", text) and index + 1 < len(blocks)
-              and title_line(blocks[index + 1])):
-            # 附件正文开头：“附件：”单独一行，下一行是附件制度标题，合成一个附件标题，不当附件目录。
+        elif ANNEX.fullmatch(text) and not (index + 1 < len(blocks)
+                                            and same_row(block, blocks[index + 1])):
+            # 附件标识单独成行：附件正文开头，随后的附件标题并入，合成一个附件标题。
+            # OCR 可能把同一行的“附件：”和“1.××表”拆成两块，同一行的仍按附件说明处理。
             begin(text, "heading")
             current["annex"] = True
+            append(block)
+        elif re.match(r"^附件\s*[:：]", text):
+            begin("附件目录", "text")
             append(block)
         elif current is not None and current.get("annex") and title_line(block):
             append(block, " " if len(current["source_spans"]) == 1 else "")
@@ -213,9 +225,6 @@ def assemble_document(pages, title):
             append(block)
         elif EFFECT_START.search(text):
             begin("效力与执行规定", "effect")
-            append(block)
-        elif re.match(r"^附件\s*[:：]", text):
-            begin("附件目录", "text")
             append(block)
         else:
             indent = indented(block)

@@ -170,11 +170,26 @@ def test_annex_title_is_a_heading_not_merged_into_first_article():
     assert chapters == ['附件： 中国工业互联网研究院内部委托实施办法（试行）']
 
 
-def test_annex_list_in_notice_stays_annex_directory():
+def test_annex_mark_alone_on_its_line_starts_annex_body_even_before_a_list():
+    """冒号后没有文字即附件正文开头，即使下一行是编号表格名。"""
     parsed = assemble_document(ocr_pages([
         (80, '第五条本通知自印发之日起施行。'),
         (50, '附件：'),
         (80, '1.内部委托申请表'),
-        (80, '2.内部委托验收表'),
     ]), '')
+    assert (parsed['sections'][1]['kind'], parsed['sections'][1]['content']) == ('heading', '附件：')
+
+
+def test_annex_note_split_by_ocr_on_the_same_line_stays_annex_directory():
+    """OCR 把同一行的“附件：”和“1.××表”拆成两块时仍是附件说明。"""
+    pages = ocr_pages([
+        (80, '第五条本通知自印发之日起施行。'),
+        (50, '附件：'),
+        (120, '1.内部委托申请表'),
+        (120, '2.内部委托验收表'),
+    ])
+    blocks = pages[0]['blocks']
+    blocks[2]['bbox'] = [120, blocks[1]['bbox'][1], 550, blocks[1]['bbox'][3]]
+    parsed = assemble_document(pages, '')
+    assert [s['kind'] for s in parsed['sections']].count('heading') == 0
     assert parsed['sections'][1]['title'] == '附件目录'

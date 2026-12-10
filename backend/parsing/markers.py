@@ -4,9 +4,11 @@ import re
 
 NUMBER = r"[零〇一二三四五六七八九十百千两\d]+"
 ARTICLE = re.compile(rf"^(第\s*{NUMBER}\s*条)(.*)$", re.DOTALL)
-ANNEX = re.compile(r"^附件\s*\d+\s*$")
-# 附件正文开头的“附件：”及其后的附件制度标题，由段落组装合成一行：“附件： 中国…办法（试行）”。
-ANNEX_TITLE = re.compile(r"^附件\s*\d*\s*[:：] [^。！？；;：:，,]{1,60}$")
+# 附件标识：按公文格式，“附件”“附件1”“附件：”单独成行（冒号后没有文字）是附件正文的开头；
+# 冒号后同一行紧跟文字的“附件：1.××表”是正文末尾的附件说明。
+ANNEX = re.compile(r"^附件\s*\d*\s*[:：]?$")
+# 附件标识与其后的附件标题由段落组装合成一行：“附件： 中国…办法（试行）”。
+ANNEX_TITLE = re.compile(r"^附件\s*\d*\s*[:：]? [^。！？；;：:，,]{1,60}$")
 PAGE_NUMBER = re.compile(r"^(?:[-—–]\s*\d+\s*[-—–]|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$")
 TOC_ENTRY = re.compile(r"(?:\.{5,}|…{2,}|·{5,})\s*\d+\s*$")
 EFFECT_START = re.compile(
