@@ -3,7 +3,27 @@
 import re
 from statistics import median
 
+from .markers import PAGE_NUMBER
+
 DATE = re.compile(r"(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月")
+FULL_DATE = re.compile(r"^(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日$")
+
+
+def mark_signature(page, date):
+    """页尾右侧的成文日期及其上方的发文机关署名标为落款，原页保留、不进正文。"""
+    text_blocks = [b for b in page["blocks"] if b["kind"] == "text"
+                   and not (b["edge"] and (PAGE_NUMBER.fullmatch(b["text"].strip())
+                                           or b["text"].strip() == str(page["number"])))]
+    if not any(date.search(b["text"].strip()) for b in text_blocks[-3:]):
+        return
+    for b in reversed(text_blocks[-3:]):
+        box = b.get("bbox")
+        if not box or box[0] < page["view_box"][0] + page["width"] * .5 or len(b["text"]) > 50:
+            break
+        if date.search(b["text"].strip()) or re.search(r"(?:处|局|院|部|委员会)$", b["text"].strip()):
+            b.update(kind="signature", excluded_reason="文末右侧署名/日期，原页保留")
+        else:
+            break
 
 
 def classify_layout(pages, title=""):
@@ -29,20 +49,16 @@ def classify_layout(pages, title=""):
                     b.update(kind="cover_info", excluded_reason="封面机构、出版信息，原页保留")
     if not title and first:
         title = first[0]["text"] if not re.search(r"[。！？?]$", first[0]["text"]) else ""
-    # 只检查文档末尾；右对齐本身不构成落款证据。
+    # 文档末尾：“特此通知”起或末尾右侧的署名、日期为落款；右对齐本身不构成落款证据。
     last = pages[-1]
     text_blocks = [b for b in last["blocks"] if b["kind"] == "text"]
     closing = next((i for i, b in enumerate(text_blocks) if re.fullmatch(r"特此通知[。.]?", b["text"].strip())), None)
     if closing is not None:
         for b in text_blocks[closing:]:
             b.update(kind="signature", excluded_reason="文末结束语及落款，原页保留")
-    elif any(DATE.search(b["text"]) for b in text_blocks[-3:]):
-        for b in reversed(text_blocks[-3:]):
-            box = b.get("bbox")
-            if not box or box[0] < last["view_box"][0] + last["width"] * .5 or len(b["text"]) > 50:
-                break
-            if DATE.search(b["text"]) or re.search(r"(?:处|局|院|部|委员会)$", b["text"].strip()):
-                b.update(kind="signature", excluded_reason="文末右侧署名/日期，原页保留")
-            else:
-                break
+    else:
+        mark_signature(last, DATE)
+    # 印发通知后接附件制度时，通知的落款在中间某页页尾：只认单独成行的完整成文日期（××××年×月×日）。
+    for page in pages[:-1]:
+        mark_signature(page, FULL_DATE)
     return title

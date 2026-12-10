@@ -193,3 +193,31 @@ def test_annex_note_split_by_ocr_on_the_same_line_stays_annex_directory():
     parsed = assemble_document(pages, '')
     assert [s['kind'] for s in parsed['sections']].count('heading') == 0
     assert parsed['sections'][1]['title'] == '附件目录'
+
+
+def test_notice_signature_mid_document_is_not_merged_with_annex_title():
+    """印发通知第 1 页页尾的署名和日期是落款，不与第 2 页的附件制度标题拼成一段（博士后管理办法）。"""
+    from backend.parsing.layout import classify_layout
+
+    def page(number, lines):
+        return {'number': number, 'width': 600, 'height': 2000, 'view_box': [0, 0, 600, 2000], 'ocr': True,
+                'blocks': [{'id': f'p{number}:b{i}', 'page': number, 'kind': 'text', 'text': text,
+                            'boxes': [None] * len(text), 'confidence': .99, 'method': 'ocr',
+                            'edge': y > 1800, 'bbox': [x, y, x + 200, y + 20]}
+                           for i, (x, y, text) in enumerate(lines)]}
+
+    pages = [
+        page(1, [(80, 300, '各部门：现将《博士后研究人员工作管理办法（试行）》印发，请认真贯彻落实。'),
+                 (380, 600, '中国工业互联网研究院'),
+                 (400, 640, '2023 年 7 月 5 日'),
+                 (290, 1900, '- 1 -')]),
+        page(2, [(150, 300, '中国工业互联网研究院博士后研究人员'),
+                 (200, 340, '工作管理办法（试行）'),
+                 (250, 400, '第一章 总则'),
+                 (80, 440, '第一条为规范我院博士后科研工作站管理工作，制定本办法。')]),
+    ]
+    parsed = assemble_document(pages, classify_layout(pages))
+    contents = [s['content'] for s in parsed['sections']]
+    assert not any('2023' in c or c.startswith('中国工业互联网研究院2023') for c in contents)
+    assert '中国工业互联网研究院博士后研究人员工作管理办法（试行）' in contents
+    assert {r['text'] for r in parsed['removed_lines']} >= {'中国工业互联网研究院', '2023 年 7 月 5 日'}
