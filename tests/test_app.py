@@ -31,7 +31,7 @@ from tests.pdf_helpers import make_pdf
 
 TEST_PASSWORD = "test-pass-2026"
 TEST_USERS = {"admin": ("制度管理员", "admin"), "alice": ("员工小林", "employee"),
-              "bob": ("员工小陈", "employee")}
+              "bob": ("员工小陈", "employee"), "carol": ("管理员小王", "manager")}
 
 
 async def db_user(session, username):

@@ -196,7 +196,7 @@ onMounted(() => guard(() => library.load()))
           <el-input v-model="library.search" placeholder="输入问题或关键词搜索制度" maxlength="300" :prefix-icon="Search" clearable @keyup.enter="search" @clear="search" />
           <el-button @click="search">搜索</el-button>
         </div>
-        <template v-if="auth.isAdmin">
+        <template v-if="auth.isStaff">
           <div class="row">
             <el-button type="primary" :icon="Upload" @click="uploader?.pickFolder()">上传文件夹</el-button>
             <el-button @click="uploader?.pickFiles()">上传文件</el-button>
@@ -241,7 +241,7 @@ onMounted(() => guard(() => library.load()))
         </el-tree>
       </div>
       <div class="list-foot">
-        {{ auth.isAdmin ? '选中目录后上传，文件夹按原有层级放入该目录。上传前先查页数，可勾选要上传的文件；支持文字及扫描 PDF，单份不超过 20 MB，扫描页在本机识别，耗时较长。' : '制度由管理员维护，所有登录成员均可查询。' }}
+        {{ auth.isStaff ? '选中目录后上传，文件夹按原有层级放入该目录。上传前先查页数，可勾选要上传的文件；支持文字及扫描 PDF，单份不超过 20 MB，扫描页在本机识别，耗时较长。' : '制度由管理员维护，所有登录成员均可查询。' }}
       </div>
     </aside>
 
@@ -254,8 +254,8 @@ onMounted(() => guard(() => library.load()))
             <p v-if="opened">{{ opened.folder_id ? library.paths.get(opened.folder_id) + ' · ' : '' }}{{ opened.filename }} · {{ opened.page_count }} 页 · {{ opened.chunk_count }} 个检索片段 · {{ day(opened.created_at) }} 上传</p>
           </div>
           <a class="el-button el-button--small" :href="fileUrl" target="_blank" rel="noopener noreferrer"><el-icon><TopRight /></el-icon><span>新窗口打开</span></a>
-          <el-button v-if="auth.isAdmin" size="small" :disabled="!opened" @click="startMove('document')">移动</el-button>
-          <el-button v-if="auth.isAdmin" size="small" type="danger" plain :loading="deleting" :disabled="!opened" @click="remove">删除制度</el-button>
+          <el-button v-if="auth.isStaff" size="small" :disabled="!opened" @click="startMove('document')">移动</el-button>
+          <el-button v-if="auth.isStaff" size="small" type="danger" plain :loading="deleting" :disabled="!opened" @click="remove">删除制度</el-button>
         </header>
         <DocumentReader :key="id" :document-id="id" :page="page" @loaded="opened = $event" />
       </template>

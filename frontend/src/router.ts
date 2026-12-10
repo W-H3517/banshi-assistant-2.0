@@ -5,8 +5,10 @@ declare module 'vue-router' {
   interface RouteMeta {
     /** 顶栏显示的页面标题和副标题。 */
     title?: [string, string]
-    /** 仅管理员可进入。 */
-    admin?: boolean
+    /** 仅管理员（含高级管理员）可进入。 */
+    staff?: boolean
+    /** 仅高级管理员可进入。 */
+    super?: boolean
   }
 }
 
@@ -41,15 +43,15 @@ export const router = createRouter({
         },
         {
           path: 'admin/review/:id?', name: 'review', component: () => import('./views/ReviewView.vue'),
-          meta: { title: ['管理工作台', '审核与发布经验'], admin: true },
+          meta: { title: ['管理工作台', '审核与发布经验'], staff: true },
         },
         {
           path: 'admin/feedback/:id?', name: 'feedback', component: () => import('./views/FeedbackView.vue'),
-          meta: { title: ['回答反馈', '员工对回答的赞和踩'], admin: true },
+          meta: { title: ['回答反馈', '员工对回答的赞和踩'], staff: true },
         },
         {
           path: 'admin/users', name: 'users', component: () => import('./views/UsersView.vue'),
-          meta: { title: ['用户管理', '账号、密码与停用'], admin: true },
+          meta: { title: ['用户管理', '账号、密码与权限'], super: true },
         },
       ],
     },
@@ -68,6 +70,6 @@ router.beforeEach(async to => {
   if (auth.user.must_change_password && to.name !== 'password') {
     return { name: 'password', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
   }
-  if (to.meta.admin && !auth.isAdmin) return { name: 'chat' }
+  if ((to.meta.staff && !auth.isStaff) || (to.meta.super && !auth.isSuper)) return { name: 'chat' }
   return true
 })

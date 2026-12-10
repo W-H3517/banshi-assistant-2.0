@@ -9,7 +9,11 @@ export const useAuthStore = defineStore('auth', {
     modelReady: true,
   }),
   getters: {
-    isAdmin: state => state.user?.role === 'admin',
+    /** 管理员或高级管理员：管理工作台、经验审核、回答反馈。 */
+    isStaff: state => state.user?.role === 'admin' || state.user?.role === 'manager',
+    /** 高级管理员：另可管理用户。 */
+    isSuper: state => state.user?.role === 'admin',
+    roleText: state => ({ admin: '高级管理员', manager: '管理员' } as Record<string, string>)[state.user?.role ?? ''] ?? '普通员工',
   },
   actions: {
     async restore() {

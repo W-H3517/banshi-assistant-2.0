@@ -66,10 +66,65 @@ def test_disable_reset_logout_and_admin_protection(tmp_path):
         assert client.get("/api/me").status_code == 401
         as_cookie(admin_cookie)
         mine = f"/api/admin/users/{admin['id']}"
-        assert client.patch(mine, json={"disabled": True}).json()["detail"] == "不能停用或降级自己的账号"
-        assert client.patch(mine, json={"role": "employee"}).json()["detail"] == "不能停用或降级自己的账号"
-        assert client.patch(path, json={"role": "admin"}).json()["role"] == "admin"
+        for change in ({"disabled": True}, {"role": "employee"}):
+            assert client.patch(mine, json=change).json()["detail"] == "高级管理员只能通过后台脚本设置"
+        assert client.post(mine + "/password", json={"password": INITIAL}).json()["detail"] \
+            == "高级管理员只能通过后台脚本设置"
+        assert client.patch(path, json={"role": "admin"}).status_code == 422
+        assert client.patch(path, json={"role": "manager"}).json()["role"] == "manager"
         assert client.patch(path, json={"role": "employee"}).json()["role"] == "employee"
-        actions = [e["action"] for e in client.get("/api/admin/user-events").json()]
+        events = client.get("/api/admin/user-events").json()
+        assert [e["detail"] for e in events[:2]] == ["管理员 → 普通员工", "普通员工 → 管理员"]
+        actions = [e["action"] for e in events]
         assert actions[:4] == ["role", "role", "logout", "reset_password"]
         assert sorted(actions[4:]) == ["disable", "enable", "rename"]
+
+
+def test_manager_runs_workbench_but_not_user_management(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client, "alice")
+        for path in ("/api/admin/experiences", "/api/admin/feedback", "/api/document-batches"):
+            assert client.get(path).status_code == 403
+        login(client, "carol")
+        for path in ("/api/admin/experiences", "/api/admin/feedback", "/api/document-batches"):
+            assert client.get(path).status_code == 200
+        assert client.post("/api/folders", json={"name": "财务"}).status_code == 201
+        for path in ("/api/admin/users", "/api/admin/user-events"):
+            assert client.get(path).json()["detail"] == "仅高级管理员可以管理用户"
+        login(client)
+        created = client.post("/api/admin/users", json={
+            "username": "lisi", "name": "李四", "role": "manager", "password": INITIAL})
+        assert created.json()["role"] == "manager"
+        assert client.post("/api/admin/users", json={
+            "username": "wangwu", "name": "王五", "role": "admin", "password": INITIAL}).status_code == 422
+
+
+def test_script_sets_and_revokes_super_admin(tmp_path, monkeypatch, capsys):
+    from scripts import set_password
+
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client, "alice")
+    monkeypatch.setattr(set_password, "Settings", lambda: Settings(data_dir=tmp_path))
+    monkeypatch.setattr(set_password.getpass, "getpass", lambda prompt: INITIAL)
+
+    def run(*args):
+        monkeypatch.setattr("sys.argv", ["set_password.py", *args])
+        try:
+            set_password.main()
+        except SystemExit as exc:
+            return str(exc)
+        return capsys.readouterr().out.strip()
+
+    assert run("admin", "--role", "employee") == \
+        "这是最后一个启用中的高级管理员，不能撤销。请先设置另一个高级管理员。"
+    assert run("alice", "--role", "super") == "已把 alice 从普通员工改为高级管理员，刷新网页后生效。"
+    assert run("admin", "--role", "manager") == "已把 admin 从高级管理员改为管理员，刷新网页后生效。"
+    assert run("lisi", "--name", "李四", "--role", "super") == \
+        "已新增高级管理员账号 lisi（李四），首次登录后须改成自己的密码。"
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        assert client.post("/api/login", json={"username": "lisi", "password": INITIAL}
+                           ).json()["role"] == "admin"
+        login(client, "alice")
+        roles = {row["username"]: row["role"] for row in client.get("/api/admin/users").json()}
+        assert roles == {"admin": "manager", "alice": "admin", "lisi": "admin"}
+        assert client.get("/api/admin/user-events").json()[0]["detail"] == "高级管理员 → 管理员（后台脚本）"
