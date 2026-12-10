@@ -141,6 +141,9 @@ watch(() => route.params.id as string | undefined, async id => {
   }
 }, { immediate: true })
 
+/** 制度引用显示当前显示名（改名后历史回答也随之更新）；已删除的保留当时的名称。 */
+const sourceTitle = (source: Source) =>
+  source.kind === 'document' ? library.titles.get(source.id) ?? source.title : source.title
 </script>
 
 <template>
@@ -202,7 +205,7 @@ watch(() => route.params.id as string | undefined, async id => {
                     :class="{ on: shown(source), gone: !available(source) }" @click="openSource(message, source)"
                   >
                     <i :class="source.kind">{{ source.kind === 'experience' ? '经验' : '制度' }}</i>
-                    {{ source.title }}<template v-if="source.kind === 'document'"> · 第 {{ source.page }} 页</template>
+                    {{ sourceTitle(source) }}<template v-if="source.kind === 'document'"> · 第 {{ source.page }} 页</template>
                     <template v-if="!available(source)">{{ source.kind === 'experience' ? '（已下架）' : '（资料已删除）' }}</template>
                   </button>
                   </div>

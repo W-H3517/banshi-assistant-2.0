@@ -16,6 +16,7 @@ from backend.app import create_app
 from backend.auth import password_problem
 from backend.chat import ChatService, owned
 from backend.config import Settings
+from backend.knowledge.outline import load_outlines
 from backend.db import (
     ADDED_COLUMNS,
     Chunk,
@@ -535,6 +536,40 @@ def test_folders_rename_move_and_delete_rules(tmp_path):
         login(client, "alice")
         assert [f["name"] for f in client.get("/api/folders").json()] == ["人事"]
         assert client.delete(f"/api/folders/{a['id']}").status_code == 403
+
+
+def test_document_display_title_keeps_original_filename(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client)
+        for name in ("关于印发《差旅管理办法》的通知.pdf", "考勤办法.pdf"):
+            client.post("/api/documents", files={
+                "file": (name, make_pdf([f"{name}\n\n一、按规定执行。"]), "application/pdf")})
+        doc = next(d for d in client.get("/api/documents").json() if d["filename"].startswith("关于"))
+        renamed = client.put(f"/api/documents/{doc['id']}/title", json={"title": "  差旅管理办法 "})
+        assert renamed.json() == {"title": "差旅管理办法"}
+        stored = client.get(f"/api/documents/{doc['id']}").json()
+        assert (stored["title"], stored["filename"]) == ("差旅管理办法", "关于印发《差旅管理办法》的通知.pdf")
+        # 显示名和原始文件名都能搜到。
+        for query in ("差旅管理办法", "关于印发"):
+            assert doc["id"] in [d["id"] for d in client.get("/api/documents", params={"q": query}).json()]
+        clash = client.put(f"/api/documents/{doc['id']}/title", json={"title": "考勤办法"})
+        assert clash.status_code == 422
+        assert clash.json()["detail"] == "该目录下已有显示名为“考勤办法”的制度"
+        assert client.put(f"/api/documents/{doc['id']}/title", json={"title": "a/b"}).status_code == 422
+        assert client.put(f"/api/documents/missing/title", json={"title": "x"}).status_code == 404
+        assert client.put(f"/api/documents/{doc['id']}/title", json={"title": " "}).json() == {
+            "title": "关于印发《差旅管理办法》的通知"}
+        login(client, "alice")
+        assert client.put(f"/api/documents/{doc['id']}/title", json={"title": "x"}).status_code == 403
+
+
+def test_outline_root_uses_current_display_title(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client)
+        doc = client.get("/api/documents").json()[0]
+        client.put(f"/api/documents/{doc['id']}/title", json={"title": "新显示名"})
+        outlines = client.portal.call(load_outlines, client.app.state.db, [doc["id"]])
+        assert outlines[doc["id"]].root["label"] == "新显示名"
 
 
 def test_turn_without_opening_search_sends_prompt_to_model(tmp_path):
