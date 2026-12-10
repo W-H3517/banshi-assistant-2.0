@@ -14,6 +14,10 @@ interface Region { page: number; x: number; y: number; width: number; height: nu
 interface Chunk {
   ordinal: number; node_id: string; parent_id: string | null; title: string; pages: number[]; content: string
   regions: Region[]; row?: number; row_node_id?: string; header_pages?: number[]
+  /** 片段文字拆出的上文（帽句、表名与单位）和正文，content 为两者合起来的入库文字。 */
+  context: string; body: string
+  /** 片段含扫描识别页的文字。 */
+  scanned: boolean
   source: { document_title: string; filename: string; chapter: string; article: string }
   // 以下为诊断信息，后端只返回给管理员。
   token_count?: number; location_status?: 'complete' | 'partial' | 'unlocated'
@@ -52,7 +56,9 @@ const hovered = ref<number[]>([])
 const pinned = ref<number | null>(null)
 const pinnedGroup = ref<number[]>([])
 const colors = ['var(--chunk-yellow)', 'var(--chunk-green)', 'var(--chunk-violet)', 'var(--chunk-orange)']
-const statusLabels = { complete: '已定位', partial: '部分定位，请核对', unlocated: '未定位，未猜测原文位置' }
+const statusLabels = { complete: '完整', partial: '部分', unlocated: '未定位' }
+/** 逐个翻看未定位片段（页面上没有高亮）时为真，上一/下一只在这些片段间切换。 */
+const browsing = ref(false)
 
 const cited = computed(() => {
   const focus = new Set(props.focusNodes || [])
@@ -64,6 +70,16 @@ const cited = computed(() => {
 const activeId = computed(() => hovered.value[0] ?? pinned.value)
 const active = computed(() => result.value?.chunks.find(c => c.ordinal === activeId.value))
 const choices = computed(() => hovered.value.length ? hovered.value : pinnedGroup.value)
+const unlocated = computed(() => (result.value?.chunks || []).filter(c => !c.regions.length).map(c => c.ordinal))
+const sequence = computed(() => browsing.value ? unlocated.value : (result.value?.chunks || []).map(c => c.ordinal))
+const position = computed(() => activeId.value === null ? -1 : sequence.value.indexOf(activeId.value))
+const activePath = computed(() => {
+  const chunk = active.value
+  if (!chunk) return ''
+  const path = [chunk.source.chapter, chunk.source.article].filter(Boolean).join(' › ') || chunk.title
+  const row = chunk.row !== undefined ? ` · 表格第 ${chunk.row} 行` : ''
+  return `${path}${row} · 第 ${chunk.pages.join('、')} 页`
+})
 const pageRegions = computed(() => {
   const grouped: Record<number, (Region & { ordinal: number })[]> = {}
   for (const chunk of result.value?.chunks || []) for (const rect of chunk.regions) {
@@ -135,7 +151,16 @@ function hits(event: MouseEvent, number: number) {
   return [...new Set((pageRegions.value[number] || []).filter(r =>
     x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height).map(r => r.ordinal))]
 }
+function step(delta: number) {
+  const id = sequence.value[position.value + delta]
+  if (id !== undefined) selectChunk(id)
+}
+function toggleUnlocated() {
+  browsing.value = !browsing.value
+  if (browsing.value) selectChunk(unlocated.value[0]!)
+}
 function pinAt(event: MouseEvent, number: number) {
+  browsing.value = false
   pinnedGroup.value = hits(event, number)
   pinned.value = pinnedGroup.value[0] ?? null
   hovered.value = []
@@ -164,7 +189,7 @@ function reveal() {
 
 async function load() {
   loading.value = true; error.value = ''; result.value = undefined
-  hovered.value = []; pinned.value = null; pinnedGroup.value = []; rendered.value = new Set()
+  hovered.value = []; pinned.value = null; pinnedGroup.value = []; rendered.value = new Set(); browsing.value = false
   request?.abort()
   request = new AbortController()
   const signal = AbortSignal.any([request.signal, sessionSignal()])
@@ -227,7 +252,10 @@ onBeforeUnmount(() => {
         <button role="tab" :aria-selected="mode === 'chunks'" :class="{ on: mode === 'chunks' }" @click="mode = 'chunks'">切分预览</button>
         <button role="tab" :aria-selected="mode === 'pdf'" :class="{ on: mode === 'pdf' }" @click="mode = 'pdf'">原文</button>
       </div>
-      <span v-if="mode === 'chunks' && !stacked" class="hint">悬停查看片段，点击固定</span>
+      <el-button
+        v-if="mode === 'chunks' && result && unlocated.length" size="small" :type="browsing ? 'primary' : 'default'"
+        :aria-pressed="browsing" @click="toggleUnlocated"
+      >未定位 {{ unlocated.length }}</el-button>
       <span class="grow"></span>
       <template v-if="result">
         <span>第</span>
@@ -269,31 +297,28 @@ onBeforeUnmount(() => {
           <template v-if="active">
             <div class="detail-head">
               <strong>{{ cited.has(active.ordinal) ? '被引用片段' : `片段 ${active.ordinal + 1}` }}</strong>
-              <span class="pill">{{ [active.source.chapter, active.source.article].filter(Boolean).join(' · ') || active.title }}</span>
-              <span class="pill">第 {{ active.pages.join('、') }} 页</span>
+              <span class="source-type" :class="{ scanned: active.scanned }">{{ active.scanned ? '扫描' : '文本' }}</span>
+              <span v-if="browsing && position >= 0" class="pill">未定位 {{ position + 1 }}/{{ unlocated.length }}</span>
               <span class="grow"></span>
-              <el-button size="small" text :disabled="active.ordinal === 0" aria-label="上一片段" @click="selectChunk(active.ordinal - 1)">‹</el-button>
-              <el-button size="small" text :disabled="active.ordinal === result.chunks.length - 1" aria-label="下一片段" @click="selectChunk(active.ordinal + 1)">›</el-button>
+              <el-button size="small" text :disabled="position <= 0" aria-label="上一片段" @click="step(-1)">‹</el-button>
+              <el-button size="small" text :disabled="position < 0 || position === sequence.length - 1" aria-label="下一片段" @click="step(1)">›</el-button>
             </div>
-            <p v-if="active.row !== undefined" class="note">表格第 {{ active.row }} 行，表头在第 {{ active.header_pages?.join('、') }} 页；高亮为本行实际所在的单元格。</p>
-            <pre class="content">{{ active.content }}</pre>
+            <div class="path">{{ activePath }}</div>
+            <div v-if="active.context" class="context">{{ active.context }}</div>
+            <pre class="content">{{ active.body }}</pre>
             <div v-if="active.token_count !== undefined" class="diagnostics">
-              <div class="diagnostics-title"><span>诊断信息</span><span class="pill">仅管理员可见</span></div>
+              <div class="diagnostics-title">诊断信息</div>
               <dl>
                 <dt>片段</dt><dd>#{{ active.ordinal + 1 }} · {{ active.token_count }} tokens</dd>
-                <dt>阅读边界</dt><dd>{{ active.boundary_status === 'confirmed' ? '已按结构确认' : '需核对原页' }}</dd>
-                <dt>高亮定位</dt><dd :class="{ warn: active.location_status !== 'complete' }">{{ statusLabels[active.location_status!] }}</dd>
+                <dt>阅读边界</dt><dd>{{ active.boundary_status === 'confirmed' ? '已确认' : '未确认' }}</dd>
+                <dt>高亮定位</dt><dd>{{ statusLabels[active.location_status!] }}</dd>
                 <template v-if="result.removed_line_count !== undefined"><dt>排除块</dt><dd>本文件 {{ result.removed_line_count }} 个页边、脚注、目录或落款块</dd></template>
               </dl>
-              <p v-for="reason in active.boundary_reasons" :key="reason" class="warn">{{ reason }}</p>
-              <p v-for="warning in active.warnings" :key="warning" class="warn">{{ warning }}</p>
             </div>
           </template>
-          <p v-else class="note">
-            {{ stacked ? '点击页面上的高亮区域查看片段。' : '将鼠标移到高亮区域查看片段，点击可固定。' }}
-            <el-button v-if="result.chunks.length" size="small" text type="primary" @click="selectChunk(0)">从第一个片段开始</el-button>
+          <p v-else-if="result.chunks.length" class="note">
+            <el-button size="small" text type="primary" @click="selectChunk(0)">从第一个片段开始</el-button>
           </p>
-          <p v-for="warning in result.warnings" :key="warning" class="warn">{{ warning }}</p>
         </aside>
       </template>
     </div>
@@ -305,7 +330,6 @@ onBeforeUnmount(() => {
 .tools { flex-shrink: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); color: var(--text-2); }
 .tools .el-input-number { width: 52px; }
 .grow { flex: 1; }
-.hint { color: var(--text-3); }
 .failure { display: flex; gap: 12px; padding: 12px 16px; }
 .body { flex: 1; min-height: 0; display: flex; }
 .stacked .body { flex-direction: column; }
@@ -319,20 +343,22 @@ onBeforeUnmount(() => {
 .detail-head strong { font-size: var(--fs); font-weight: 600; }
 .detail-head .el-button { margin: 0; padding: 0 8px; font-size: var(--fs-l); }
 .pill { display: inline-flex; align-items: center; min-width: 0; min-height: 22px; padding: 2px 8px; border-radius: var(--radius-s); background: var(--sidebar); color: var(--text-2); font-size: var(--fs-xs); line-height: 1.5; overflow-wrap: anywhere; }
+.path { margin-bottom: 8px; color: var(--text-3); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.context { margin-bottom: 6px; padding: 0 0 0 10px; border-left: 3px solid var(--border-strong); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.source-type { padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-s); color: var(--text-2); font-size: var(--fs-xs); line-height: 20px; }
+.source-type.scanned { border-color: var(--warn); color: var(--warn); }
 .content { margin: 0 0 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); font: inherit; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .stacked .content { max-height: 9em; overflow: auto; }
 .reader { container: document-reader / inline-size; }
 @container document-reader (max-width: 720px) {
   .body { flex-direction: column; }
   .detail { width: auto; max-height: 38%; border-left: 0; border-top: 1px solid var(--border); }
-  .hint { display: none; }
 }
 .note { margin: 0 0 10px; color: var(--text-3); }
-.warn { margin: 6px 0 0; color: var(--warn); }
 .overlap { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; color: var(--text-2); }
 .overlap .el-button { margin: 0; }
 .diagnostics { padding: 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius); font-size: var(--fs-xs); }
-.diagnostics-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; color: var(--text-3); }
+.diagnostics-title { margin-bottom: 8px; color: var(--text-3); }
 .diagnostics dl { display: grid; grid-template-columns: 64px 1fr; gap: 6px 10px; margin: 0; color: var(--text-2); }
 .diagnostics dt { color: var(--text-3); }
 .diagnostics dd { margin: 0; }
