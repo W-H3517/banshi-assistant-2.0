@@ -4,7 +4,11 @@ import re
 
 NUMBER = r"[零〇一二三四五六七八九十百千两\d]+"
 ARTICLE = re.compile(rf"^(第\s*{NUMBER}\s*条)(.*)$", re.DOTALL)
-ANNEX = re.compile(r"^附件\s*\d+\s*$")
+# 附件标识：按公文格式，“附件”“附件1”“附件：”单独成行（冒号后没有文字）是附件正文的开头；
+# 冒号后同一行紧跟文字的“附件：1.××表”是正文末尾的附件说明。
+ANNEX = re.compile(r"^附件\s*\d*\s*[:：]?$")
+# 附件标识与其后的附件标题由段落组装合成一行：“附件： 中国…办法（试行）”。
+ANNEX_TITLE = re.compile(r"^附件\s*\d*\s*[:：]? [^。！？；;：:，,]{1,60}$")
 PAGE_NUMBER = re.compile(r"^(?:[-—–]\s*\d+\s*[-—–]|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$")
 TOC_ENTRY = re.compile(r"(?:\.{5,}|…{2,}|·{5,})\s*\d+\s*$")
 EFFECT_START = re.compile(
@@ -17,7 +21,7 @@ def heading_level(text):
         return None
     if re.match(rf"^第\s*{NUMBER}\s*篇", text):
         return 0
-    if ANNEX.fullmatch(text) or re.match(rf"^附录\s*{NUMBER}\s*[:：]", text):
+    if ANNEX.fullmatch(text) or ANNEX_TITLE.fullmatch(text) or re.match(rf"^附录\s*{NUMBER}\s*[:：]", text):
         return 0
     if re.match(rf"^第\s*{NUMBER}\s*章", text):
         return 1
@@ -59,6 +63,28 @@ def item_marker(text):
         if match := pattern.match(text.lstrip()):
             return level, chinese_number(match[1]), match[0]
     return None
+
+
+DIGITS = {**{c: i for i, c in enumerate("零一二三四五六七八九")}, "〇": 0, "两": 2}
+UNITS = {"十": 10, "百": 100, "千": 1000}
+
+
+def article_number(text):
+    """“第…条”的条号数值，如“第一百零五条”为 105；不是条标题时返回 None。"""
+    match = ARTICLE.match(text)
+    if not match:
+        return None
+    digits = re.sub(r"[第条\s]", "", match[1])
+    if digits.isdigit():
+        return int(digits)
+    total, value = 0, 0
+    for char in digits:
+        if char in UNITS:
+            total += (value or 1) * UNITS[char]
+            value = 0
+        else:
+            value = DIGITS[char]
+    return total + value
 
 
 def article_label(text):

@@ -4,11 +4,13 @@ import re
 from collections import Counter
 
 from .markers import (
+    ANNEX,
     ARTICLE,
     EFFECT_START,
     PAGE_NUMBER,
     TOC_ENTRY,
     article_label,
+    article_number,
     heading_level,
     item_marker,
 )
@@ -113,11 +115,36 @@ def assemble_document(pages, title):
             return " "
         return ""
 
+    last_article = None  # 上一个正式条款的条号
+
+    def article_start(block):
+        """行首“第…条”是否新条款：条号接着上一条递增、从第一条重新编号（如附件里的另一份制度）或本行首行缩进；
+        否则是正文里折行到行首的条文引用（如第八十条后的“第九条”）。"""
+        number = article_number(block["text"])
+        if number is None:
+            return False
+        return last_article is None or number in (last_article + 1, 1) or indented(block)
+
     def structural(block, text):
         return (block["kind"] in ("table", "document_title")
                 or (bool(title) and "".join(text.split()) == "".join(title.split()))
-                or heading_level(text) in (0, 1, 2) or ARTICLE.match(text)
+                or heading_level(text) in (0, 1, 2)
+                or article_start(block)
                 or EFFECT_START.search(text) or re.match(r"^附件\s*[:：]", text))
+
+    def same_row(a, b):
+        """两块在同一页、竖直方向重叠过半，即原文同一行。"""
+        if a["page"] != b["page"] or not a.get("bbox") or not b.get("bbox"):
+            return False
+        overlap = min(a["bbox"][3], b["bbox"][3]) - max(a["bbox"][1], b["bbox"][1])
+        return overlap > min(a["bbox"][3] - a["bbox"][1], b["bbox"][3] - b["bbox"][1]) / 2
+
+    def title_line(block):
+        """附件标识后的标题行：短、不成句、无编号，且不是条款、章节等结构标记。"""
+        text = block["text"]
+        return (block["kind"] == "text" and len(text) <= 40
+                and not re.search(r"[。！？；;：:，,]", text)
+                and not item_marker(text) and not structural(block, text))
 
     def next_item_follows(index):
         """新段落（缩进或换页）之后是否还有本组的下一项：先遇到结构标记或同级/更高级编号即停。"""
@@ -176,17 +203,28 @@ def assemble_document(pages, title):
             if current is None or current["kind"] != "document_title":
                 begin(title or text, "document_title")
             append(block)
+        elif ANNEX.fullmatch(text) and not (index + 1 < len(blocks)
+                                            and same_row(block, blocks[index + 1])):
+            # 附件标识单独成行：附件正文开头，随后的附件标题并入，合成一个附件标题。
+            # OCR 可能把同一行的“附件：”和“1.××表”拆成两块，同一行的仍按附件说明处理。
+            begin(text, "heading")
+            current["annex"] = True
+            append(block)
+        elif re.match(r"^附件\s*[:：]", text):
+            begin("附件目录", "text")
+            append(block)
+        elif current is not None and current.get("annex") and title_line(block):
+            append(block, " " if len(current["source_spans"]) == 1 else "")
         elif heading_level(text) is not None:
             begin(text, "heading")
             append(block)
-        elif label := article_label(text):
+        elif (label := article_label(text)) and (not ARTICLE.match(text) or article_start(block)):
+            if ARTICLE.match(text):
+                last_article = article_number(text)
             begin(label, "article")
             append(block)
         elif EFFECT_START.search(text):
             begin("效力与执行规定", "effect")
-            append(block)
-        elif re.match(r"^附件\s*[:：]", text):
-            begin("附件目录", "text")
             append(block)
         else:
             indent = indented(block)

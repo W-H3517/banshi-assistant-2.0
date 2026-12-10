@@ -111,3 +111,118 @@ def test_list_ends_at_unindented_paragraph_on_next_page():
     items = [s for s in sections if s['kind'] == 'item']
     assert [s['content'] for s in items] == ['1.发票；', '2.行程单。']
     assert sections[-1]['content'] == '出差人员应在返回后十日内报销。'
+
+
+def test_cited_article_number_at_line_start_does_not_split():
+    """句中引用的“第九条”折行到行首时不另起条款（采购管理办法第八十条）。"""
+    parsed = assemble_document(ocr_pages([
+        (80, '第八十条依据《中华人民共和国政府采购法实施条例》'),
+        (50, '第九条，院采购人员与供应商有下列利害关系之一的，应当'),
+        (50, '回避。未回避的按院有关规定处理；构成犯罪的，移送司法'),
+        (50, '机关依法追究刑事责任：'),
+        (80, '（一）参加采购活动前3年内与供应商存在劳动关系。'),
+        (80, '（二）参加采购活动前3年内担任供应商的董事、监事。'),
+        (80, '第八十一条本办法所指办公用品采购范围，由办公室制定。'),
+    ]), '')
+    articles = [s for s in parsed['sections'] if s['kind'] == 'article']
+    assert [s['title'] for s in articles] == ['第八十条', '第八十一条']
+    assert articles[0]['content'].startswith(
+        '第八十条依据《中华人民共和国政府采购法实施条例》第九条，院采购人员')
+    items = [s for s in parsed['sections'] if s['kind'] == 'item']
+    assert [s['cap_id'] for s in items] == [articles[0]['id']] * 2
+
+
+def test_out_of_sequence_article_references_at_line_start_are_not_titles():
+    parsed = assemble_document(ocr_pages([
+        (80, '第十条采购需求按以下要求编制。'),
+        (50, '第九条规定的情形除外。'),
+        (50, '第三条第二款所列项目另行报批。'),
+        (80, '第十一条采购文件由办公室归档。'),
+    ]), '')
+    assert [s['title'] for s in parsed['sections']] == ['第十条', '第十一条']
+
+
+def test_article_numbers_out_of_sequence_are_citations_unless_indented():
+    """条号不接着上一条递增且行首未缩进时是折行的引用；从第一条重新编号或首行缩进时仍是新条款。"""
+    parsed = assemble_document(ocr_pages([
+        (80, '第八十条采购人员与供应商有利害关系的，按'),
+        (50, '第九条执行回避。'),
+        (80, '第八十二条本办法自印发之日起施行。'),   # 跳号但首行缩进，仍是新条款
+        (50, '第一条附件制度从第一条重新编号。'),
+        (50, '第二条附件制度第二条。'),
+    ]), '')
+    assert [s['title'] for s in parsed['sections'] if s['kind'] == 'article'] == [
+        '第八十条', '第八十二条', '第一条', '第二条']
+    assert parsed['sections'][0]['content'] == '第八十条采购人员与供应商有利害关系的，按第九条执行回避。'
+
+
+def test_annex_title_is_a_heading_not_merged_into_first_article():
+    """附件正文开头的“附件：”和附件制度标题合成一个标题，第一条另起（内部委托实施办法第 2 页）。"""
+    parsed = assemble_document(ocr_pages([
+        (80, '第五条本通知自印发之日起施行。'),
+        (50, '附件：'),
+        (200, '中国工业互联网研究院内部委托实施办法'),
+        (260, '（试行）'),
+        (80, '第一条为加强中国工业互联网研究院（以下简称“院”）'),
+        (50, '部门间业务合作，实现优势互补，制定本办法。'),
+        (80, '第二条对于需求部门计划对外采购的工作内容，优先委托。'),
+    ]), '')
+    sections = [(s['kind'], s['title'], s['content']) for s in parsed['sections']]
+    assert sections[1] == ('heading', '附件：', '附件： 中国工业互联网研究院内部委托实施办法（试行）')
+    assert [title for kind, title, _ in sections if kind == 'article'] == ['第五条', '第一条', '第二条']
+    structure = build_structure(parsed['sections'], [], '通知', '通知.pdf')
+    chapters = [n['label'] for n in structure['nodes'] if n['kind'] == 'chapter']
+    assert chapters == ['附件： 中国工业互联网研究院内部委托实施办法（试行）']
+
+
+def test_annex_mark_alone_on_its_line_starts_annex_body_even_before_a_list():
+    """冒号后没有文字即附件正文开头，即使下一行是编号表格名。"""
+    parsed = assemble_document(ocr_pages([
+        (80, '第五条本通知自印发之日起施行。'),
+        (50, '附件：'),
+        (80, '1.内部委托申请表'),
+    ]), '')
+    assert (parsed['sections'][1]['kind'], parsed['sections'][1]['content']) == ('heading', '附件：')
+
+
+def test_annex_note_split_by_ocr_on_the_same_line_stays_annex_directory():
+    """OCR 把同一行的“附件：”和“1.××表”拆成两块时仍是附件说明。"""
+    pages = ocr_pages([
+        (80, '第五条本通知自印发之日起施行。'),
+        (50, '附件：'),
+        (120, '1.内部委托申请表'),
+        (120, '2.内部委托验收表'),
+    ])
+    blocks = pages[0]['blocks']
+    blocks[2]['bbox'] = [120, blocks[1]['bbox'][1], 550, blocks[1]['bbox'][3]]
+    parsed = assemble_document(pages, '')
+    assert [s['kind'] for s in parsed['sections']].count('heading') == 0
+    assert parsed['sections'][1]['title'] == '附件目录'
+
+
+def test_notice_signature_mid_document_is_not_merged_with_annex_title():
+    """印发通知第 1 页页尾的署名和日期是落款，不与第 2 页的附件制度标题拼成一段（博士后管理办法）。"""
+    from backend.parsing.layout import classify_layout
+
+    def page(number, lines):
+        return {'number': number, 'width': 600, 'height': 2000, 'view_box': [0, 0, 600, 2000], 'ocr': True,
+                'blocks': [{'id': f'p{number}:b{i}', 'page': number, 'kind': 'text', 'text': text,
+                            'boxes': [None] * len(text), 'confidence': .99, 'method': 'ocr',
+                            'edge': y > 1800, 'bbox': [x, y, x + 200, y + 20]}
+                           for i, (x, y, text) in enumerate(lines)]}
+
+    pages = [
+        page(1, [(80, 300, '各部门：现将《博士后研究人员工作管理办法（试行）》印发，请认真贯彻落实。'),
+                 (380, 600, '中国工业互联网研究院'),
+                 (400, 640, '2023 年 7 月 5 日'),
+                 (290, 1900, '- 1 -')]),
+        page(2, [(150, 300, '中国工业互联网研究院博士后研究人员'),
+                 (200, 340, '工作管理办法（试行）'),
+                 (250, 400, '第一章 总则'),
+                 (80, 440, '第一条为规范我院博士后科研工作站管理工作，制定本办法。')]),
+    ]
+    parsed = assemble_document(pages, classify_layout(pages))
+    contents = [s['content'] for s in parsed['sections']]
+    assert not any('2023' in c or c.startswith('中国工业互联网研究院2023') for c in contents)
+    assert '中国工业互联网研究院博士后研究人员工作管理办法（试行）' in contents
+    assert {r['text'] for r in parsed['removed_lines']} >= {'中国工业互联网研究院', '2023 年 7 月 5 日'}
