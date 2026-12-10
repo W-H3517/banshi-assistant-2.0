@@ -194,8 +194,9 @@ class Search:
                 raise ValueError(STALE)
             document_id, parent = scope.document_id, scope.node(node_id)["id"]
             allowed = {node["id"] for node in scope.nodes if scope.within(node, parent)}
-        statement = select(Chunk.id, Chunk.document_id, Chunk.node_id, Chunk.content,
-                           Chunk.vector).order_by(Chunk.document_id, Chunk.ordinal)
+        # 管理员标为不参与检索的片段不进候选。
+        statement = select(Chunk.id, Chunk.document_id, Chunk.node_id, Chunk.content, Chunk.vector).where(
+            Chunk.excluded.is_(False)).order_by(Chunk.document_id, Chunk.ordinal)
         if document_id:
             statement = statement.where(Chunk.document_id == document_id)
         async with self.db.sessions() as session:
@@ -288,7 +289,7 @@ class Search:
                 start = await session.scalar(select(Chunk.ordinal).where(Chunk.id == hit["chunk_id"]))
                 following = (await session.execute(
                     select(Chunk.node_id, Chunk.content, Chunk.detail)
-                    .where(Chunk.document_id == hit["id"], Chunk.ordinal > start)
+                    .where(Chunk.document_id == hit["id"], Chunk.ordinal > start, Chunk.excluded.is_(False))
                     .order_by(Chunk.ordinal).limit(FOLLOW_UNITS * 4))).all()
                 seen, whole, parts, pages, size = {hit["node_id"]}, set(), [], set(hit["pages"]), 0
                 chapter = hit["source"]["chapter"]

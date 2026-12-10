@@ -45,6 +45,7 @@ from .feedback import router as feedback_router
 from .feedback import user_feedback
 from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
+from .marks import router as marks_router
 from .parsing import MAX_FILE_BYTES
 from .uploads import MAX_BATCH_FILES, UploadQueue, check_file, clean_name, upload_failure
 from .users import router as users_router
@@ -388,6 +389,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     app.include_router(experience_router)
     app.include_router(feedback_router)
+    app.include_router(marks_router)
     app.include_router(users_router)
 
     frontend = ROOT / "frontend/dist"

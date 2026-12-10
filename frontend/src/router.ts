@@ -50,6 +50,10 @@ export const router = createRouter({
           meta: { title: ['回答反馈', '员工对回答的赞和踩'], staff: true },
         },
         {
+          path: 'admin/chunk-marks', name: 'chunk-marks', component: () => import('./views/ChunkMarksView.vue'),
+          meta: { title: ['片段标记', '有问题、不参与检索的片段'], staff: true },
+        },
+        {
           path: 'admin/users', name: 'users', component: () => import('./views/UsersView.vue'),
           meta: { title: ['用户管理', '账号、密码与权限'], super: true },
         },

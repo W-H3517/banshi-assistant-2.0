@@ -17,6 +17,7 @@ from ..db import (
     User,
 )
 from ..indexing import INDEX_VERSION, prepare_document
+from ..marks import delete_marks, document_marks
 from ..preflight import stale_message
 from .outline import normalize_label
 
@@ -160,6 +161,7 @@ class Library:
         async with self.upload_lock, self.db.sessions() as session:
             if await session.get(Document, document_id) is None:
                 return False
+            await delete_marks(session, document_id)
             await session.execute(delete(Chunk).where(Chunk.document_id == document_id))
             await session.execute(delete(DocumentIndex).where(
                 DocumentIndex.document_id == document_id))
@@ -196,6 +198,7 @@ class Library:
         所有登录用户都能看片段的正文、所属和位置；diagnostics 为真（管理员）时另带
         token 数、阅读边界、定位状态等诊断信息。parent_id 用于把整表的引用对应到各行片段。
         context/body 是片段文字拆出的上文与正文；scanned 表示片段含扫描识别（OCR）页的文字。
+        管理员看到全部片段，片段带 excluded（不参与检索）和 mark（标记）；员工看不到不参与检索的片段。
         """
         async with self.db.sessions() as session:
             document = await session.get(Document, document_id)
@@ -204,9 +207,12 @@ class Library:
             version, meta, nodes, units = (await session.execute(select(
                 DocumentIndex.version, DocumentIndex.meta, DocumentIndex.nodes, DocumentIndex.units,
             ).where(DocumentIndex.document_id == document_id))).one()
-            chunks = (await session.execute(select(
-                Chunk.ordinal, Chunk.node_id, Chunk.content, Chunk.detail,
-            ).where(Chunk.document_id == document_id).order_by(Chunk.ordinal))).all()
+            statement = select(Chunk.id, Chunk.ordinal, Chunk.node_id, Chunk.content, Chunk.detail,
+                               Chunk.excluded).where(Chunk.document_id == document_id)
+            if not diagnostics:
+                statement = statement.where(Chunk.excluded.is_(False))
+            chunks = (await session.execute(statement.order_by(Chunk.ordinal))).all()
+            marks = await document_marks(session, document_id) if diagnostics else {}
         parents = {node["id"]: node["parent_id"] for node in nodes}
         # 表格行片段挂在表格节点下；附上行节点 ID，查表引用的行可单独高亮。
         row_nodes = {(node["parent_id"], node["row"]): node["id"] for node in nodes
@@ -224,6 +230,8 @@ class Library:
         result = {"pages": meta["pages"], "ocr_pages": meta["ocr_pages"], "warnings": meta["warnings"],
                   "document": public_document(document)}
         if diagnostics:
+            for item, chunk in zip(items, chunks, strict=True):
+                item["excluded"], item["mark"] = chunk.excluded, marks.get(chunk.id)
             return {**result, "version": version, "removed_line_count": meta["removed_line_count"],
                     "chunks": items}
         return {**result, "chunks": [{key: item[key] for key in READER_FIELDS if key in item}

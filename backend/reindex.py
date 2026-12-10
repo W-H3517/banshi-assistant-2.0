@@ -1,7 +1,7 @@
 """用库中保存的原 PDF 重建全部检索索引：uv run --locked python -m backend.reindex。
 
 先逐份解析并计算向量，全部成功后在一个事务里替换派生索引；任何一步失败都不改动运行库。
-原 PDF、文档 ID、账号、会话和经验保留。须在后端停止时运行（端口被占用则拒绝）。
+原 PDF、文档 ID、账号、会话、经验和片段标记保留。须在后端停止时运行（端口被占用则拒绝）。
 """
 
 import argparse
@@ -14,6 +14,7 @@ from sqlalchemy import delete, select, text
 from .config import Settings
 from .db import Chunk, Database, Document, DocumentIndex
 from .knowledge import KnowledgeBase
+from .marks import relink
 from .preflight import PORT, check_port
 
 LEGACY_TABLES = ("chunks", "document_parses")  # 更早的索引表，替换时一并移除
@@ -49,6 +50,10 @@ async def rebuild(db, settings):
                 document.title = title
                 document.preview = snapshot["chunks"][0]["content"][:160]
                 KnowledgeBase.store_index(session, document, snapshot, vectors)
+            # 片段 ID 全部换新：标记按正文重新挂上，对不上的标为失效。
+            await session.flush()
+            for document_id in documents:
+                await relink(session, document_id)
             await session.commit()
         except BaseException:
             await session.rollback()
