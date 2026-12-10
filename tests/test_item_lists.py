@@ -149,3 +149,32 @@ def test_article_numbers_out_of_sequence_are_citations_unless_indented():
     assert [s['title'] for s in parsed['sections'] if s['kind'] == 'article'] == [
         '第八十条', '第八十二条', '第一条', '第二条']
     assert parsed['sections'][0]['content'] == '第八十条采购人员与供应商有利害关系的，按第九条执行回避。'
+
+
+def test_annex_title_is_a_heading_not_merged_into_first_article():
+    """附件正文开头的“附件：”和附件制度标题合成一个标题，第一条另起（内部委托实施办法第 2 页）。"""
+    parsed = assemble_document(ocr_pages([
+        (80, '第五条本通知自印发之日起施行。'),
+        (50, '附件：'),
+        (200, '中国工业互联网研究院内部委托实施办法'),
+        (260, '（试行）'),
+        (80, '第一条为加强中国工业互联网研究院（以下简称“院”）'),
+        (50, '部门间业务合作，实现优势互补，制定本办法。'),
+        (80, '第二条对于需求部门计划对外采购的工作内容，优先委托。'),
+    ]), '')
+    sections = [(s['kind'], s['title'], s['content']) for s in parsed['sections']]
+    assert sections[1] == ('heading', '附件：', '附件： 中国工业互联网研究院内部委托实施办法（试行）')
+    assert [title for kind, title, _ in sections if kind == 'article'] == ['第五条', '第一条', '第二条']
+    structure = build_structure(parsed['sections'], [], '通知', '通知.pdf')
+    chapters = [n['label'] for n in structure['nodes'] if n['kind'] == 'chapter']
+    assert chapters == ['附件： 中国工业互联网研究院内部委托实施办法（试行）']
+
+
+def test_annex_list_in_notice_stays_annex_directory():
+    parsed = assemble_document(ocr_pages([
+        (80, '第五条本通知自印发之日起施行。'),
+        (50, '附件：'),
+        (80, '1.内部委托申请表'),
+        (80, '2.内部委托验收表'),
+    ]), '')
+    assert parsed['sections'][1]['title'] == '附件目录'

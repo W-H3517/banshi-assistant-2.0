@@ -131,6 +131,13 @@ def assemble_document(pages, title):
                 or article_start(block)
                 or EFFECT_START.search(text) or re.match(r"^附件\s*[:：]", text))
 
+    def title_line(block):
+        """附件制度标题行：短、不成句、无编号，且不是条款、章节等结构标记。"""
+        text = block["text"]
+        return (block["kind"] == "text" and len(text) <= 40
+                and not re.search(r"[。！？；;：:，,]", text)
+                and not item_marker(text) and not structural(block, text))
+
     def next_item_follows(index):
         """新段落（缩进或换页）之后是否还有本组的下一项：先遇到结构标记或同级/更高级编号即停。"""
         for block in blocks[index + 1:]:
@@ -188,6 +195,14 @@ def assemble_document(pages, title):
             if current is None or current["kind"] != "document_title":
                 begin(title or text, "document_title")
             append(block)
+        elif (re.fullmatch(r"附件\s*\d*\s*[:：]", text) and index + 1 < len(blocks)
+              and title_line(blocks[index + 1])):
+            # 附件正文开头：“附件：”单独一行，下一行是附件制度标题，合成一个附件标题，不当附件目录。
+            begin(text, "heading")
+            current["annex"] = True
+            append(block)
+        elif current is not None and current.get("annex") and title_line(block):
+            append(block, " " if len(current["source_spans"]) == 1 else "")
         elif heading_level(text) is not None:
             begin(text, "heading")
             append(block)
