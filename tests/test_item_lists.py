@@ -106,3 +106,32 @@ def test_list_ends_at_unindented_paragraph_on_next_page():
     items = [s for s in sections if s['kind'] == 'item']
     assert [s['content'] for s in items] == ['1.发票；', '2.行程单。']
     assert sections[-1]['content'] == '出差人员应在返回后十日内报销。'
+
+
+def test_cited_article_number_at_line_start_does_not_split():
+    """句中引用的“第九条”折行到行首时不另起条款（采购管理办法第八十条）。"""
+    parsed = assemble_document(ocr_pages([
+        (80, '第八十条依据《中华人民共和国政府采购法实施条例》'),
+        (50, '第九条，院采购人员与供应商有下列利害关系之一的，应当'),
+        (50, '回避。未回避的按院有关规定处理；构成犯罪的，移送司法'),
+        (50, '机关依法追究刑事责任：'),
+        (80, '（一）参加采购活动前3年内与供应商存在劳动关系。'),
+        (80, '（二）参加采购活动前3年内担任供应商的董事、监事。'),
+        (80, '第八十一条本办法所指办公用品采购范围，由办公室制定。'),
+    ]), '')
+    articles = [s for s in parsed['sections'] if s['kind'] == 'article']
+    assert [s['title'] for s in articles] == ['第八十条', '第八十一条']
+    assert articles[0]['content'].startswith(
+        '第八十条依据《中华人民共和国政府采购法实施条例》第九条，院采购人员')
+    items = [s for s in parsed['sections'] if s['kind'] == 'item']
+    assert [s['cap_id'] for s in items] == [articles[0]['id']] * 2
+
+
+def test_article_reference_followed_by_punctuation_is_not_a_title():
+    parsed = assemble_document(ocr_pages([
+        (80, '第十条采购需求按以下要求编制。'),
+        (50, '第九条规定的情形除外。'),
+        (50, '第三条第二款所列项目另行报批。'),
+        (80, '第十一条采购文件由办公室归档。'),
+    ]), '')
+    assert [s['title'] for s in parsed['sections']] == ['第十条', '第十一条']

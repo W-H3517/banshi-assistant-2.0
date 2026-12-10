@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter
+from itertools import pairwise
 
 from .markers import (
     ARTICLE,
@@ -73,6 +74,9 @@ def judge_boundary(section):
 
 def assemble_document(pages, title):
     blocks, removed = exclude_blocks(pages)
+    # 上一行以书名号结尾时，行首“第…条”是折行的条文引用（“依据《…条例》/第九条院采购人员…”），不另起条款。
+    cited = {block["id"] for previous, block in pairwise(blocks)
+             if previous["text"].rstrip().endswith(("》", "〉")) and ARTICLE.match(block["text"])}
     margins = left_margins(pages)
     sections, current = [], None
 
@@ -116,7 +120,8 @@ def assemble_document(pages, title):
     def structural(block, text):
         return (block["kind"] in ("table", "document_title")
                 or (bool(title) and "".join(text.split()) == "".join(title.split()))
-                or heading_level(text) in (0, 1, 2) or ARTICLE.match(text)
+                or heading_level(text) in (0, 1, 2)
+                or ARTICLE.match(text) and block["id"] not in cited
                 or EFFECT_START.search(text) or re.match(r"^附件\s*[:：]", text))
 
     def next_item_follows(index):
@@ -179,7 +184,7 @@ def assemble_document(pages, title):
         elif heading_level(text) is not None:
             begin(text, "heading")
             append(block)
-        elif label := article_label(text):
+        elif (label := article_label(text)) and block["id"] not in cited:
             begin(label, "article")
             append(block)
         elif EFFECT_START.search(text):
