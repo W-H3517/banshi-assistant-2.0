@@ -15,7 +15,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import Text, cast, func, or_, select
 
-from .auth import current_user
+from .auth import current_user, require_staff
 from .chat import owned
 from .db import AnswerFeedback, User, now
 
@@ -47,11 +47,6 @@ class Rate(BaseModel):
 class Handle(BaseModel):
     status: Literal["new", "done", "ignored"]
     admin_note: str = Field(default="", max_length=1000)
-
-
-def require_admin(user):
-    if user.role != "admin":
-        raise HTTPException(403, "仅管理员可以查看回答反馈")
 
 
 def mine(row):
@@ -180,7 +175,7 @@ def selection(filters):
 @router.get("/api/admin/feedback")
 async def feedback_list(request: Request, user: UserDep, filters: Annotated[Filters, Query()],
                         page: Annotated[int, Query(ge=1)] = 1):
-    require_admin(user)
+    require_staff(user, "查看回答反馈")
     async with request.app.state.db.sessions() as session:
         where = conditions(filters)
         counts = dict((await session.execute(
@@ -227,7 +222,7 @@ def export_row(item):
 async def feedback_export(request: Request, user: UserDep, filters: Annotated[Filters, Query()],
                           format: Literal["csv", "jsonl"] = "csv"):
     """按当前筛选导出：CSV 带 BOM 供 Excel 直接打开，JSONL 保留完整快照。"""
-    require_admin(user)
+    require_staff(user, "查看回答反馈")
     async with request.app.state.db.sessions() as session:
         items = [full(row, name) for row, name in await session.execute(selection(filters))]
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
@@ -255,14 +250,14 @@ async def admin_row(session, feedback_id):
 
 @router.get("/api/admin/feedback/{feedback_id}")
 async def feedback_detail(feedback_id: str, request: Request, user: UserDep):
-    require_admin(user)
+    require_staff(user, "查看回答反馈")
     async with request.app.state.db.sessions() as session:
         return full(*await admin_row(session, feedback_id))
 
 
 @router.patch("/api/admin/feedback/{feedback_id}")
 async def feedback_handle(feedback_id: str, body: Handle, request: Request, user: UserDep):
-    require_admin(user)
+    require_staff(user, "查看回答反馈")
     async with request.app.state.db.sessions.begin() as session:
         row, name = await admin_row(session, feedback_id)
         row.status, row.admin_note, row.updated_at = body.status, body.admin_note.strip(), now()

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import select
 
-from .auth import current_user
+from .auth import current_user, require_staff
 from .db import Experience, ExperienceEvent, User, now
 
 UserDep = Annotated[User, Depends(current_user)]
@@ -100,11 +100,6 @@ def matches(item, query, tag):
 
 
 router = APIRouter(prefix="/api")
-
-
-def require_admin(user):
-    if user.role != "admin":
-        raise HTTPException(403, "仅管理员可以审核经验")
 
 
 async def own_draft(session, experience_id, user):
@@ -197,7 +192,7 @@ async def published_detail(experience_id: str, user: UserDep, request: Request):
 @router.get("/admin/experiences")
 async def review_list(user: UserDep, request: Request):
     """管理工作台：全部已提交的经验及其操作记录；草稿不在其中。"""
-    require_admin(user)
+    require_staff(user, "审核经验")
     async with request.app.state.db.sessions() as session:
         rows = (await session.execute(select(Experience, User.name).join(
             User, User.id == Experience.author_id).where(Experience.status != "draft").order_by(
@@ -211,7 +206,7 @@ async def review_list(user: UserDep, request: Request):
 
 @router.post("/admin/experiences/{experience_id}/review")
 async def review(experience_id: str, body: Review, user: UserDep, request: Request):
-    require_admin(user)
+    require_staff(user, "审核经验")
     allowed, target = TRANSITIONS[body.action]
     async with request.app.state.db.sessions() as session:
         item = await session.get(Experience, experience_id)
