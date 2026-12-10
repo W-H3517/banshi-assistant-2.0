@@ -444,8 +444,9 @@ async def test_stop_and_concurrent_turn_protect_history(tmp_path):
 def wait_uploads(client):
     async def wait():
         uploads = client.app.state.uploads
-        while not uploads.pending.empty() or any(
-                b["parsing"] for b in await uploads.batches()):
+        # 队列取空后，最后一份还要先标成 parsing；在此之前它仍是 queued，只看 parsing 会提前结束。
+        while not uploads.pending.empty() or not all(
+                b["finished"] for b in await uploads.batches()):
             await asyncio.sleep(0.05)
     client.portal.call(wait)
 
