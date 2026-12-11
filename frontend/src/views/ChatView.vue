@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, ArrowRight, ChatDotRound, CopyDocument, List, WarningFilled } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowRight, ChatDotRound, Close, CopyDocument, List, Picture, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { isAbortError, type Message, type Source, type Tool } from '../api'
 import type { Rating } from '../answerFeedback'
+import { compressImage, imageSrc, MAX_SOURCE_BYTES } from '../chatImages'
 import AnswerRating from '../components/AnswerRating.vue'
 import EvidencePanel, { type Evidence } from '../components/EvidencePanel.vue'
 import Markdown from '../components/Markdown.vue'
@@ -40,6 +41,38 @@ function fitComposer() {
 }
 watch(() => chat.draft, fitComposer, { flush: 'post' })
 onMounted(fitComposer)
+
+/** 输入框能否编辑：生成中、等待回答追问或模型未配置时不能。 */
+const composerLocked = () => chat.busy || Boolean(chat.current?.pending.length) || !auth.modelReady
+/** 图片提问：选择或粘贴的图片先在浏览器里压缩，发送时随问题一起上传。 */
+const imageInput = ref<HTMLInputElement>()
+const compressing = ref(0)
+async function addImages(files: File[]) {
+  const images = files.filter(file => file.type.startsWith('image/'))
+  if (!images.length) return
+  const room = auth.maxImages - chat.draftImages.length - compressing.value
+  if (images.length > room) ElMessage.warning(`一次最多附带 ${auth.maxImages} 张图片`)
+  for (const file of images.slice(0, Math.max(room, 0))) {
+    if (file.size > MAX_SOURCE_BYTES) { ElMessage.warning(`${file.name} 超过 30MB，请截取需要的部分后再上传`); continue }
+    compressing.value++
+    try { chat.draftImages.push(await compressImage(file)) }
+    catch { ElMessage.warning(`${file.name} 无法识别为图片`) }
+    finally { compressing.value-- }
+  }
+}
+function pickImages(event: Event) {
+  const input = event.target as HTMLInputElement
+  void addImages([...input.files || []])
+  input.value = ''
+}
+function pasteImages(event: ClipboardEvent) {
+  if (!auth.imageInput) return
+  const files = [...event.clipboardData?.files || []].filter(file => file.type.startsWith('image/'))
+  if (!files.length) return
+  event.preventDefault()
+  void addImages(files)
+}
+const canSend = () => Boolean(chat.draft.trim() || chat.draftImages.length) && !compressing.value && !composerLocked()
 
 const statusLabel: Record<string, string> = { waiting: '等待你的回答', failed: '生成失败', interrupted: '已中断' }
 const toolLabel: Record<string, string> = {
@@ -122,7 +155,7 @@ async function copyAnswer(text: string) {
   })
 }
 function composerKey(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send() }
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (canSend()) void send() }
 }
 
 // 地址里的会话 ID 决定显示哪个会话；没有 ID 时是新对话。
@@ -165,7 +198,18 @@ const sourceTitle = (source: Source) =>
         </div>
         <div v-else class="thread">
           <template v-for="(message, index) in chat.messages" :key="index">
-            <div v-if="message.role === 'user'" class="user"><div>{{ message.text }}</div></div>
+            <div v-if="message.role === 'user'" class="user">
+              <div>
+                <div v-if="message.images?.length" class="user-images">
+                  <el-image
+                    v-for="(image, n) in message.images" :key="image" :src="imageSrc(chat.current?.id, image)" fit="cover"
+                    :preview-src-list="message.images.map(item => imageSrc(chat.current?.id, item))" :initial-index="n"
+                    preview-teleported hide-on-click-modal
+                  />
+                </div>
+                <div v-if="message.text" class="user-text">{{ message.text }}</div>
+              </div>
+            </div>
             <article v-else class="assistant">
               <div class="mark">办</div>
               <div class="body">
@@ -250,15 +294,34 @@ const sourceTitle = (source: Source) =>
           <span>{{ statusLabel[chat.current.status] }}</span>
         </div>
         <div class="composer" :class="{ disabled: chat.busy || Boolean(chat.current?.pending.length) }">
+          <div v-if="chat.draftImages.length || compressing" class="draft-images">
+            <div v-for="(image, n) in chat.draftImages" :key="n" class="draft-image">
+              <img :src="image" alt="待发送的图片" />
+              <button type="button" aria-label="移除图片" :disabled="composerLocked()" @click="chat.draftImages.splice(n, 1)"><el-icon><Close /></el-icon></button>
+            </div>
+            <div v-if="compressing" class="draft-image loading">处理中…</div>
+          </div>
           <textarea
             ref="composerInput" v-model="chat.draft" aria-label="输入办事问题" rows="2" maxlength="12000"
-            :disabled="chat.busy || Boolean(chat.current?.pending.length) || !auth.modelReady"
-            :placeholder="chat.current?.pending.length ? '请先回答上方问题' : '描述你要办的事，或继续追问…'"
-            @keydown="composerKey"
+            :disabled="composerLocked()"
+            :placeholder="chat.current?.pending.length ? '请先回答上方问题' : auth.imageInput ? '描述你要办的事，可粘贴或添加图片…' : '描述你要办的事，或继续追问…'"
+            @keydown="composerKey" @paste="pasteImages"
           ></textarea>
           <div class="composer-foot">
-            <span>Enter 发送 · Shift + Enter 换行</span>
-            <el-button type="primary" :disabled="!chat.draft.trim() || chat.busy || Boolean(chat.current?.pending.length) || !auth.modelReady" :icon="ArrowRight" aria-label="发送消息" @click="send()" />
+            <div class="composer-tools">
+              <template v-if="auth.imageInput">
+                <input ref="imageInput" type="file" accept="image/*" multiple hidden @change="pickImages" />
+                <el-tooltip :content="`添加图片（最多 ${auth.maxImages} 张）`" placement="top">
+                  <button
+                    type="button" class="attach" aria-label="添加图片"
+                    :disabled="composerLocked() || chat.draftImages.length + compressing >= auth.maxImages"
+                    @click="imageInput?.click()"
+                  ><el-icon><Picture /></el-icon></button>
+                </el-tooltip>
+              </template>
+              <span>Enter 发送 · Shift + Enter 换行</span>
+            </div>
+            <el-button type="primary" :disabled="!canSend()" :icon="ArrowRight" aria-label="发送消息" @click="send()" />
           </div>
         </div>
       </div>
@@ -290,7 +353,8 @@ const sourceTitle = (source: Source) =>
 
 .thread { max-width: 780px; margin: 0 auto; padding: 28px 28px 8px; }
 .user { display: flex; justify-content: flex-end; margin-bottom: 24px; }
-.user div { max-width: 80%; padding: 11px 16px; border-radius: 12px 12px 4px 12px; background: var(--primary-soft); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.user > div { max-width: 80%; padding: 11px 16px; border-radius: 12px 12px 4px 12px; background: var(--primary-soft); line-height: 1.75; overflow-wrap: anywhere; }
+.user-text { white-space: pre-wrap; }
 .assistant { display: flex; gap: 12px; margin-bottom: 28px; }
 .mark { flex-shrink: 0; width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--radius); background: var(--primary); color: var(--on-primary); font-size: 15px; font-weight: 700; }
 .body { flex: 1; min-width: 0; }
@@ -347,6 +411,20 @@ const sourceTitle = (source: Source) =>
 .composer textarea::placeholder { color: var(--text-3); }
 .composer-foot { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-xs); color: var(--text-3); }
 .composer-foot .el-button { width: 36px; height: 32px; padding: 0; }
+.composer-tools { display: flex; align-items: center; gap: 8px; }
+.attach { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: var(--radius-s); background: none; color: var(--text-2); font-size: 18px; }
+.attach:hover:not(:disabled) { background: var(--surface-2); color: var(--primary); }
+.attach:disabled { opacity: .45; cursor: not-allowed; }
+/* 待发送的图片：输入框上方一排缩略图，右上角可移除。 */
+.draft-images { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.draft-image { position: relative; width: 64px; height: 64px; border: 1px solid var(--border); border-radius: var(--radius-s); overflow: hidden; background: var(--surface-2); }
+.draft-image img { width: 100%; height: 100%; object-fit: cover; }
+.draft-image button { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; font-size: 12px; }
+.draft-image.loading { display: grid; place-items: center; font-size: var(--fs-xs); color: var(--text-3); }
+/* 用户消息里的图片：缩略图，点开可放大。 */
+.user-images { display: flex; flex-wrap: wrap; gap: 6px; }
+.user-images + .user-text { margin-top: 8px; }
+.user-images .el-image { width: 96px; height: 96px; border-radius: var(--radius-s); cursor: zoom-in; }
 
 @media (max-width: 700px) {
   .thread { padding: 20px 16px 8px; }

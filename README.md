@@ -29,8 +29,9 @@ DEEPSEEK_MODEL=deepseek-flash
 # 或院内 GPU 服务器上的 vLLM（需连接 iNode VPN）：
 #   MODEL_PROVIDER=vllm、VLLM_API_KEY、VLLM_MODEL=qwen、VLLM_BASE_URL=https://10.8.58.66:8000/v1、
 #   VLLM_CA_CERT=certs/vllm-ca.crt（院内 CA 证书，不入库）
-#   可选 VLLM_REASONING_EFFORT=off|low|high|xhigh（留空使用服务端默认值）
-#   配好后运行 uv run --locked python scripts/check_llm.py 自检连通、密钥与工具调用
+#   可选 VLLM_REASONING_EFFORT=off|low|high|xhigh（留空使用服务端默认值，Qwen4 服务当前为 high）
+#   vLLM / OpenAI 下聊天框可附带图片提问（每次最多 5 张，自动压缩）；思考内容不展示，但随历史回传
+#   配好后运行 uv run --locked python scripts/check_llm.py 自检连通、密钥、工具调用、图片和思考回传
 # 可选 OPENING_SEARCH=on|off：每轮先用用户原话自动检索一次（默认 off，暂停中）
 # 可选 UPLOAD_MAX_PAGES=100：上传 PDF 的页数上限（1–200，默认 100），浏览器预检和后端解析都按它检查
 ```

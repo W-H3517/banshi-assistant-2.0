@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response, Up
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, Field
+from pydantic_ai.messages import ModelMessagesTypeAdapter
 from sqlalchemy import delete, select
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
@@ -43,6 +44,7 @@ from .db import now as now_iso
 from .experiences import router as experience_router
 from .feedback import router as feedback_router
 from .feedback import user_feedback
+from .images import MAX_IMAGES, find_image, prepare_images
 from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
 from .marks import router as marks_router
@@ -95,6 +97,7 @@ class Digests(BaseModel):
 class Turn(BaseModel):
     prompt: str = Field(default="", max_length=12000)
     answers: dict[str, str] = Field(default_factory=dict)
+    images: list[str] = Field(default_factory=list)  # data:image/...;base64,... 前端已压缩
 
 
 async def folder_call(operation):
@@ -158,7 +161,8 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.get("/api/health")
     async def health():
-        return {"ok": True, "model_configured": settings.model_ready}
+        return {"ok": True, "model_configured": settings.model_ready, "image_input": settings.image_input,
+                "max_images": MAX_IMAGES}
 
     @app.post("/api/login")
     async def login(body: Credentials, request: Request, response: Response):
@@ -388,9 +392,22 @@ def create_app(settings=None, *, agent_factory=create_agent):
     async def turn(conversation_id: str, body: Turn, user: UserDep):
         if any(len(value) > 12000 for value in body.answers.values()):
             raise HTTPException(422, "回答过长")
-        stream = await app.state.chat.start(user, conversation_id, body.prompt, body.answers)
+        # 解码和压缩图片占 CPU，放到线程里做，不阻塞其他请求。
+        images = await asyncio.to_thread(prepare_images, body.images) if body.images else []
+        stream = await app.state.chat.start(user, conversation_id, body.prompt, body.answers, images)
         return StreamingResponse(stream, media_type="text/event-stream", headers={
             "X-Accel-Buffering": "no", "Cache-Control": "no-cache",
+        })
+
+    @app.get("/api/conversations/{conversation_id}/images/{image_id}")
+    async def conversation_image(conversation_id: str, image_id: str, user: UserDep):
+        """提问时附带的图片：存在会话历史里，只有会话本人能取。"""
+        row = await owned(app.state.db, conversation_id, user.id)
+        image = find_image(ModelMessagesTypeAdapter.validate_python(row.history), image_id)
+        if image is None:
+            raise HTTPException(404, "图片不存在")
+        return Response(image.data, media_type=image.media_type, headers={
+            "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
         })
 
     @app.post("/api/conversations/{conversation_id}/stop")
