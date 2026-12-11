@@ -84,10 +84,13 @@ export function useChatSession() {
     if (chat.busy || chat.signingOut || !auth.modelReady) return
     const prompt = text || chat.draft.trim()
     const answering = Boolean(chat.current?.pending.length)
-    if (answering ? !chat.readyAnswers : !prompt) return
+    // 点示例问题时不带输入框里的图片。
+    const images = answering || text ? [] : [...chat.draftImages]
+    if (answering ? !chat.readyAnswers : !prompt && !images.length) return
     const signal = sessionSignal()
     chat.sending = true
     const previousDraft = chat.draft
+    const previousImages = [...chat.draftImages]
     let id = ''
     let failed = false
     try {
@@ -103,12 +106,13 @@ export function useChatSession() {
       id = convo.id
       const answers = answering ? { ...chat.answers } : {}
       const userText = answering ? convo.pending.map(q => `${q.question}：${answers[q.id]}`).join('\n') : prompt
-      convo.transcript.push({ role: 'user', text: userText })
+      convo.transcript.push(images.length ? { role: 'user', text: userText, images } : { role: 'user', text: userText })
       convo.transcript.push({ role: 'assistant', text: '', tools: [], sources: [] })
       const message = convo.transcript[convo.transcript.length - 1] as Required<Message>
       convo.status = 'running'; convo.error = ''; chat.draft = ''
+      if (images.length) chat.draftImages = []
       await scrollDown()
-      await streamTurn(id, { prompt: answering ? '' : prompt, answers }, event => {
+      await streamTurn(id, { prompt: answering ? '' : prompt, answers, images }, event => {
         if (event.type === 'delta') message.text += event.text
         // 模型开始调用工具：已显示的正文其实是过程说明，移到过程区。
         if (event.type === 'note') { message.text = ''; message.note = event.text }
@@ -140,7 +144,10 @@ export function useChatSession() {
       // 会话已结束时 store 已清空，本轮的草稿和状态不能再写回，否则会进入下一个账号的界面。
       if (!signal.aborted) {
         chat.sending = false
-        if (failed && !answering) chat.draft = previousDraft || prompt
+        if (failed && !answering) {
+          chat.draft = previousDraft || prompt
+          if (images.length) chat.draftImages = previousImages
+        }
         if (!failed) chat.answers = {}
         try {
           // 只在仍停留在本会话时用后端状态替换。

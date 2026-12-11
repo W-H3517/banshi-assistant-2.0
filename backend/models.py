@@ -12,14 +12,19 @@ from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
 # 院内 vLLM 部署的 Qwen：服务名是 qwen，按 OpenAI 名称选出的默认配置不适用。
-# 思考内容由 --reasoning-parser qwen3 放在 message.reasoning；工具不用 strict。
+# 思考内容由服务端放在 message.reasoning；工具不用 strict。
+# Qwen4 默认开启 preserve_thinking：历史中每轮 assistant 消息（含带 tool_calls 的轮次）的思考内容
+# 都要放在同名 reasoning 字段里回传，这里固定按字段回传，不靠自动识别。
 VLLM_QWEN_PROFILE = OpenAIModelProfile(
     json_schema_transformer=InlineDefsJsonSchemaTransformer, ignore_streamed_leading_whitespace=True,
-    openai_chat_thinking_field="reasoning", openai_supports_strict_tool_definition=False,
+    openai_chat_thinking_field="reasoning", openai_chat_send_back_thinking_parts="field",
+    openai_supports_strict_tool_definition=False,
 )
 
-# 读取放宽到 180 秒：单次输入可达 1.4～1.9 万 token，首字要数秒；连接仍须 10 秒内建立。
-VLLM_TIMEOUT = httpx2.Timeout(180, connect=10)
+# 回答是流式接收的，读超时只限制“两段数据之间”的最长等待，不限制整次回答的总时长：
+# 思考内容同样逐段流式返回，思考强度 high 让回答变长，但不会拉长数据间隔。
+# 最长的间隔出现在首段之前（服务端排队 + 预填充，带图片时更久），放宽到 300 秒；连接仍须 10 秒内建立。
+VLLM_TIMEOUT = httpx2.Timeout(300, connect=10)
 # 只在连接阶段失败（未发出请求）时重试，不重复已发出的长请求。
 VLLM_CONNECT_RETRIES = 2
 

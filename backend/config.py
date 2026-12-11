@@ -38,6 +38,16 @@ class Settings:
         return f"openai:{self.openai_api}:{self.model}"
 
     @property
+    def image_input(self):
+        """能否随提问附带图片：院内 vLLM（Qwen4）和 OpenAI 支持；DeepSeek、Ollama 暂不开放。"""
+        return self.provider in ("vllm", "openai")
+
+    @property
+    def keeps_thinking(self):
+        """思考内容是否写进对话历史并在后续请求中回传：只有院内 vLLM（Qwen4 preserve_thinking）需要。"""
+        return self.provider == "vllm"
+
+    @property
     def model_ready(self):
         """本机 Ollama 不需要密钥；云端供应商和院内 vLLM 须已配置密钥。"""
         return self.provider == "ollama" or bool(self.api_key)
