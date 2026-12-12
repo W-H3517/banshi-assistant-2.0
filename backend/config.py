@@ -8,6 +8,7 @@ from dotenv import dotenv_values
 from .parsing.pages import MAX_PAGES
 
 ROOT = Path(__file__).resolve().parents[1]
+PROXY_SCHEMES = ("socks5h://", "socks5://", "http://", "https://")
 
 
 @dataclass
@@ -23,6 +24,7 @@ class Settings:
     ollama_base_url: str = "http://localhost:11434/v1"
     vllm_base_url: str = "https://10.8.58.66:8000/v1"
     vllm_ca_cert: Path | None = None
+    vllm_proxy: str | None = None  # 仅模型请求使用的代理，None 表示直连
     vllm_reasoning_effort: str | None = None  # None 表示不发送，使用服务端默认值
     opening_search: bool = False  # 每轮先用用户原话检索一次；暂停中，OPENING_SEARCH=on 开启
     upload_max_pages: int = 100  # 上传 PDF 的页数上限，UPLOAD_MAX_PAGES 设置，不超过解析硬上限 200
@@ -80,10 +82,13 @@ class Settings:
             if vllm_effort not in (None, "off", "low", "high", "xhigh"):
                 raise ValueError("VLLM_REASONING_EFFORT 必须为 off、low、high、xhigh 或留空")
             ca_cert = value("VLLM_CA_CERT")
+            proxy = value("VLLM_PROXY") or None
+            if proxy and not proxy.startswith(PROXY_SCHEMES):
+                raise ValueError("VLLM_PROXY 须以 socks5h://、socks5://、http:// 或 https:// 开头，或留空直连")
             return cls(api_key=value("VLLM_API_KEY"), model=value("VLLM_MODEL", "qwen"), provider=provider,
                        vllm_base_url=value("VLLM_BASE_URL", "https://10.8.58.66:8000/v1"),
                        vllm_ca_cert=ROOT / ca_cert if ca_cert else None,
-                       vllm_reasoning_effort=vllm_effort, **common)
+                       vllm_proxy=proxy, vllm_reasoning_effort=vllm_effort, **common)
         model = value("OPENAI_MODEL") if provider == "openai" else value("DEEPSEEK_MODEL", "deepseek-flash")
         if not model:
             raise ValueError("请设置OPENAI_MODEL为本次要测试且账号可用的模型")

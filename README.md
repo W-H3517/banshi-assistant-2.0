@@ -29,6 +29,8 @@ DEEPSEEK_MODEL=deepseek-flash
 # 或院内 GPU 服务器上的 vLLM（需连接 iNode VPN）：
 #   MODEL_PROVIDER=vllm、VLLM_API_KEY、VLLM_MODEL=qwen、VLLM_BASE_URL=https://10.8.58.66:8000/v1、
 #   VLLM_CA_CERT=certs/vllm-ca.crt（院内 CA 证书，不入库）
+#   可选 VLLM_PROXY=socks5h://127.0.0.1:10800：本机没有 VPN 时，经 ssh -N -D 10800 借另一台已连 VPN 的
+#     电脑转发，只有模型请求走该代理；留空直连。也支持 socks5://、http://、https:// 代理
 #   可选 VLLM_REASONING_EFFORT=off|low|high|xhigh（留空使用服务端默认值，Qwen4 服务当前为 high）
 #   vLLM / OpenAI 下聊天框可附带图片提问（每次最多 5 张，自动压缩）；思考内容不展示，但随历史回传
 #   配好后运行 uv run --locked python scripts/check_llm.py 自检连通、密钥、工具调用、图片和思考回传

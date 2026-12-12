@@ -25,6 +25,7 @@ dependencies = [
     "rapid-layout==1.2.1",
     "rapid-table==3.0.2",
     "pillow>=12",
+    "httpx2[socks]>=2.16",
 ]
 
 [tool.uv]
