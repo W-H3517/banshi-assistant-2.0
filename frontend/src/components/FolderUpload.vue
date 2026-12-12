@@ -2,6 +2,7 @@
 /**
  * 制度上传：选文件或整个文件夹 → 浏览器预检页数 → 勾选 → 逐份上传 → 后台逐份解析。
  * 文件夹按原有层级放进目标目录下（同名目录合并）；上传记录存在服务端，重启后仍在。
+ * 上一批还没解析完又开始新的一批时，后台按先后顺序排队解析，这里同时跟踪所有未结束的批次。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElNotification, type TreeInstance } from 'element-plus'
@@ -45,7 +46,10 @@ const checkedPages = ref(0)
 const sending = ref(false)
 const sent = ref(0)
 const sendTotal = ref(0)
-const batch = ref<Batch | null>(null)
+/** 跟踪的批次，先后顺序：所有未结束的批次，以及本页开始过的批次；都结束后保留最近一次的结果。 */
+const batches = ref<Batch[]>([])
+/** 正在从浏览器上传文件的批次。 */
+const sendingId = ref('')
 const batchOpen = ref(false)
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -56,8 +60,12 @@ const DUPLICATE = ['existing', 'repeat']
 const duplicates = computed(() => entries.value.filter(entry => DUPLICATE.includes(entry.status)).length)
 const filtered = computed(() => entries.value.filter(entry => !['ok', 'checking', ...DUPLICATE].includes(entry.status)).length)
 const nodes = computed(() => buildTree(entries.value))
+const KEYS = ['total', 'waiting', 'queued', 'parsing', 'done', 'skipped', 'failed'] as const
+/** 跟踪批次的合计份数。 */
+const sum = computed(() => Object.fromEntries(KEYS.map(key => [key, batches.value.reduce((total, item) => total + item[key], 0)])) as Record<typeof KEYS[number], number>)
+const finished = computed(() => batches.value.every(item => item.finished))
 
-onMounted(() => { folderInput.value!.webkitdirectory = true; void guard(loadLatestBatch) })
+onMounted(() => { folderInput.value!.webkitdirectory = true; void guard(loadBatches) })
 onUnmounted(() => clearTimeout(pollTimer))
 
 async function ensureLimits() {
@@ -170,60 +178,71 @@ async function start() {
   }
   sending.value = true
   try {
-    batch.value = await api<Batch>('/document-batches', {
+    const created = await api<Batch>('/document-batches', {
       method: 'POST', body: JSON.stringify({ folder_id: props.folderId, paths: list.map(entry => entry.path) }),
     })
+    batches.value = [...batches.value.filter(item => !item.finished), created]
+    sendingId.value = created.id
     pickOpen.value = false
     batchOpen.value = true
     sent.value = 0; sendTotal.value = list.length
     emit('changed')
     follow()
-    const id = batch.value.id
-    await eachLimited(batch.value.items.map((item, index) => ({ item, entry: list[index]! })), 2, async ({ item, entry }) => {
+    await eachLimited(created.items.map((item, index) => ({ item, entry: list[index]! })), 2, async ({ item, entry }) => {
       if (item.status !== 'waiting') { sent.value++; return }
       const data = new FormData()
       data.append('file', entry.file)
       try {
-        await api(`/document-batches/${id}/items/${item.id}`, { method: 'PUT', body: data })
+        await api(`/document-batches/${created.id}/items/${item.id}`, { method: 'PUT', body: data })
       } catch (error) { showError(error) }
       sent.value++
     })
   } catch (error) { showError(error) }
-  finally { sending.value = false }
+  finally { sending.value = false; sendingId.value = '' }
 }
 
-/** 轮询批次进度：有新文件入库时刷新列表，全部结束后提示结果。 */
+/** 轮询未结束的批次：有新文件入库时刷新列表，每批全部结束后各提示一次结果。 */
 function follow() {
   clearTimeout(pollTimer)
-  const current = batch.value
-  if (!current || (current.finished && !sending.value)) return
+  if (batches.value.every(item => item.finished && item.id !== sendingId.value)) return
   pollTimer = setTimeout(async () => {
     try {
-      const next = await api<Batch>(`/document-batches/${current.id}`)
-      if (batch.value?.id !== current.id) return
-      batch.value = next
-      if (next.done !== current.done) emit('changed')
-      if (next.finished && !sending.value) {
-        const text = `共 ${next.total} 份：入库 ${next.done} 份，已在库中 ${next.skipped} 份，失败 ${next.failed} 份` +
-          (next.waiting ? `，未上传 ${next.waiting} 份` : '')
-        ElNotification({ title: '上传解析完成', message: text, type: next.failed || next.waiting ? 'warning' : 'success', duration: 0 })
+      const active = batches.value.filter(item => !item.finished || item.id === sendingId.value)
+      const fresh = await Promise.all(active.map(item => api<Batch>(`/document-batches/${item.id}`)))
+      for (const next of fresh) {
+        const index = batches.value.findIndex(item => item.id === next.id)
+        if (index < 0) continue
+        const current = batches.value[index]!
+        batches.value[index] = next
+        if (next.done !== current.done) emit('changed')
+        if (next.finished && next.id !== sendingId.value) {
+          const text = `共 ${next.total} 份：入库 ${next.done} 份，已在库中 ${next.skipped} 份，失败 ${next.failed} 份` +
+            (next.waiting ? `，未上传 ${next.waiting} 份` : '')
+          ElNotification({ title: '上传解析完成', message: text, type: next.failed || next.waiting ? 'warning' : 'success', duration: 0 })
+        }
       }
     } catch (error) { showError(error); return }
     follow()
   }, 2000)
 }
-async function retry() {
-  const current = batch.value!
+async function retry(current: Batch) {
   await guard(async () => {
     const { count: again } = await api<{ count: number }>(`/document-batches/${current.id}/retry`, { method: 'POST' })
     if (!again) throw new Error('失败的文件原件已清理，请重新选择上传')
-    batch.value = await api<Batch>(`/document-batches/${current.id}`)
+    const next = await api<Batch>(`/document-batches/${current.id}`)
+    batches.value = batches.value.map(item => item.id === next.id ? next : item)
     follow()
   })
 }
-async function loadLatestBatch() {
-  batch.value = (await api<Batch[]>('/document-batches'))[0] || null
+/** 打开页面时：跟踪所有未结束的批次（先后顺序），都结束了就显示最近一次。 */
+async function loadBatches() {
+  const all = await api<Batch[]>('/document-batches')
+  const active = all.filter(item => !item.finished).reverse()
+  batches.value = active.length ? active : all.slice(0, 1)
   follow()
+}
+function batchTime(item: Batch) {
+  return new Date(item.created_at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
 /** 打开选择框前清空上次的选择，重选同一文件夹也能触发；不在选完后清空，免得浏览器释放已选文件。 */
@@ -234,10 +253,10 @@ defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick
 <template>
   <input ref="folderInput" type="file" hidden @change="picked" />
   <input ref="fileInput" type="file" accept=".pdf,application/pdf" multiple hidden @change="picked" />
-  <button v-if="batch" class="batch-bar" :class="{ busy: sending || !batch.finished, bad: batch.finished && !sending && (batch.failed || batch.waiting) }" @click="batchOpen = true">
-    <template v-if="sending">正在上传 {{ sent }}/{{ sendTotal }}，已解析 {{ batch.done + batch.skipped + batch.failed }}/{{ batch.total }}</template>
-    <template v-else-if="!batch.finished">后台解析中 {{ batch.done + batch.skipped + batch.failed }}/{{ batch.total }}</template>
-    <template v-else>上次上传：入库 {{ batch.done }} 份<template v-if="batch.failed">，失败 {{ batch.failed }} 份</template><template v-if="batch.waiting">，未上传 {{ batch.waiting }} 份</template></template>
+  <button v-if="batches.length" class="batch-bar" :class="{ busy: sending || !finished, bad: finished && !sending && (sum.failed || sum.waiting) }" @click="batchOpen = true">
+    <template v-if="sending">正在上传 {{ sent }}/{{ sendTotal }}，已解析 {{ sum.done + sum.skipped + sum.failed }}/{{ sum.total }}<template v-if="batches.length > 1">（{{ batches.length }} 批）</template></template>
+    <template v-else-if="!finished">后台解析中 {{ sum.done + sum.skipped + sum.failed }}/{{ sum.total }}<template v-if="batches.length > 1">（{{ batches.length }} 批）</template></template>
+    <template v-else>上次上传：入库 {{ sum.done }} 份<template v-if="sum.failed">，失败 {{ sum.failed }} 份</template><template v-if="sum.waiting">，未上传 {{ sum.waiting }} 份</template></template>
     <span class="batch-link">查看明细</span>
   </button>
 
@@ -280,27 +299,31 @@ defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick
     </template>
   </el-dialog>
 
-  <el-dialog v-if="batch" v-model="batchOpen" title="上传结果" width="min(720px, 94vw)">
-    <p class="pick-summary">
-      共 {{ batch.total }} 份：入库 {{ batch.done }}，已在库中 {{ batch.skipped }}，失败 {{ batch.failed }}<template v-if="batch.waiting">，未上传 {{ batch.waiting }}</template>
-      <template v-if="sending">。正在上传 {{ sent }}/{{ sendTotal }}，请保持页面打开</template>
-      <template v-else-if="!batch.finished">。待解析 {{ batch.queued + batch.parsing }}，可关闭此窗口，解析在后台继续</template>
-    </p>
-    <el-table :data="batch.items" max-height="440" size="small">
-      <el-table-column label="文件" min-width="240">
-        <template #default="{ row }">
-          <el-link v-if="row.document_id" class="batch-file" type="primary" @click="emit('open', row.document_id); batchOpen = false">{{ row.path }}</el-link>
-          <span v-else>{{ row.path }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="状态" width="90">
-        <template #default="{ row }"><el-tag :type="STATUS_TYPE[row.status as BatchItem['status']]" size="small">{{ STATUS[row.status as BatchItem['status']] }}</el-tag></template>
-      </el-table-column>
-      <el-table-column label="说明" prop="message" min-width="200" />
-    </el-table>
-    <template v-if="batch.finished && !sending && batch.failed" #footer>
-      <el-button @click="retry">重试失败的文件</el-button>
-    </template>
+  <el-dialog v-if="batches.length" v-model="batchOpen" title="上传结果" width="min(720px, 94vw)">
+    <section v-for="(item, index) in batches" :key="item.id" class="batch-group">
+      <h4 v-if="batches.length > 1" class="batch-title">第 {{ index + 1 }} 批 · {{ batchTime(item) }} 开始</h4>
+      <p class="pick-summary">
+        共 {{ item.total }} 份：入库 {{ item.done }}，已在库中 {{ item.skipped }}，失败 {{ item.failed }}<template v-if="item.waiting">，未上传 {{ item.waiting }}</template>
+        <template v-if="item.id === sendingId">。正在上传 {{ sent }}/{{ sendTotal }}，请保持页面打开</template>
+        <template v-else-if="!item.finished && index > 0 && !batches[index - 1]!.finished">。排在上一批之后解析</template>
+        <template v-else-if="!item.finished">。待解析 {{ item.queued + item.parsing }}，可关闭此窗口，解析在后台继续</template>
+      </p>
+      <el-table :data="item.items" max-height="440" size="small">
+        <el-table-column label="文件" min-width="240">
+          <template #default="{ row }">
+            <el-link v-if="row.document_id" class="batch-file" type="primary" @click="emit('open', row.document_id); batchOpen = false">{{ row.path }}</el-link>
+            <span v-else>{{ row.path }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }"><el-tag :type="STATUS_TYPE[row.status as BatchItem['status']]" size="small">{{ STATUS[row.status as BatchItem['status']] }}</el-tag></template>
+        </el-table-column>
+        <el-table-column label="说明" prop="message" min-width="200" />
+      </el-table>
+      <div v-if="item.finished && item.id !== sendingId && item.failed" class="batch-retry">
+        <el-button size="small" @click="retry(item)">重试失败的文件</el-button>
+      </div>
+    </section>
   </el-dialog>
 </template>
 
@@ -310,6 +333,9 @@ defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick
 .batch-bar.bad { color: var(--el-color-danger); }
 .batch-link { color: var(--el-color-primary); white-space: nowrap; }
 .batch-file { font-size: inherit; }
+.batch-group + .batch-group { margin-top: 18px; }
+.batch-title { margin: 0; font-size: var(--fs-s); }
+.batch-retry { margin-top: 8px; text-align: right; }
 .pick-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .limit { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
 .limit .el-input-number { width: 100px; }
