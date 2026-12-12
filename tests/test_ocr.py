@@ -174,3 +174,18 @@ def test_blank_scanned_pages_are_skipped_with_warning(tmp_path, monkeypatch):
     assert snapshot['meta']['ocr_pages'] == [1, 2] and snapshot['blocks'][:2] == [[], []]
     assert snapshot['meta']['warnings'][-1] == '第 1、2 页为空白扫描页，未识别到文字，已跳过。'
     assert snapshot['chunks']
+
+
+def test_seal_ink_counts_red_share_of_inked_pixels():
+    import numpy as np
+
+    from backend.parsing.ocr import SEAL_SHARE, seal_ink
+
+    pixels = np.full((40, 200, 3), 255, dtype=np.uint8)
+    pixels[5:35, 0:100] = (210, 40, 50)      # 印章上的红字
+    pixels[5:35, 100:160] = (20, 20, 20)     # 黑字
+    assert seal_ink(pixels, (0, 0, 100, 40)) > SEAL_SHARE
+    assert seal_ink(pixels, (0, 0, 160, 40)) < SEAL_SHARE  # 印章压住的署名：红多黑少，仍是正文
+    gray = np.full((40, 200, 3), 255, dtype=np.uint8)
+    gray[5:35, 0:100] = (90, 90, 90)          # 黑白扫描里的印章没有红色
+    assert seal_ink(gray, (0, 0, 200, 40)) == 0.0

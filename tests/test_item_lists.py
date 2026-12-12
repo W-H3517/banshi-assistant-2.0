@@ -244,3 +244,51 @@ def test_right_side_short_lines_followed_by_more_body_are_not_a_signature():
                          ])]}]
     classify_layout(pages)
     assert all(b['kind'] == 'text' for b in pages[0]['blocks'])
+
+
+def test_signature_after_annex_note_with_seal_and_contact_note():
+    """扫描通知：正文 → 附件说明 → 右侧署名（印章压字）→ 附注（联系人）。印章上的字按颜色另行标出；
+    署名按位置认作落款，附注单独成段，附件说明不再拼上署名、印章字和联系人（三类典型问题通知）。"""
+    from backend.parsing.layout import classify_layout
+
+    lines = [
+        (80, 550, 300, '近期，审计署公开发布了审计结果，现予以转发。请认真组织传达，从中汲', 'text'),
+        (50, 300, 330, '取教训，注意风险防范。', 'text'),
+        (90, 330, 400, '附件：三类典型问题情况', 'text'),
+        (420, 520, 430, '专业互联网研究', 'seal'),
+        (380, 550, 460, '科技发展与国际合作处', 'text'),
+        (420, 520, 480, '科技发展与国际合作处', 'seal'),
+        (90, 480, 540, '(联系人及电话：郭淼18801446826)', 'text'),
+    ]
+    blocks = [{'id': f'p1:b{i}', 'page': 1, 'kind': kind, 'text': text, 'boxes': [None] * len(text),
+               'confidence': .99, 'method': 'ocr', 'edge': False, 'bbox': [x, y, x2, y + 20]}
+              for i, (x, x2, y, text, kind) in enumerate(lines)]
+    for b in blocks:
+        if b['kind'] == 'seal':
+            b['excluded_reason'] = '红色印章或版头文字（按颜色识别），原页保留'
+    pages = [{'number': 1, 'width': 600, 'height': 2000, 'view_box': [0, 0, 600, 2000], 'ocr': True,
+              'blocks': blocks}]
+    parsed = assemble_document(pages, classify_layout(pages))
+    contents = [s['content'] for s in parsed['sections']]
+    assert '附件：三类典型问题情况' in contents
+    assert '(联系人及电话：郭淼18801446826)' in contents
+    assert not any('科技发展' in c or '互联网研究' in c for c in contents)
+    assert [b['kind'] for b in blocks][3:] == ['seal', 'signature', 'seal', 'annex_note']
+
+
+def test_right_side_short_line_after_annex_note_needs_blank_or_note_after():
+    """附件说明后的右侧短行，若下面紧接的是不带圆括号的正文，不算落款。"""
+    from backend.parsing.layout import classify_layout
+
+    pages = [{'number': 1, 'width': 600, 'height': 2000, 'view_box': [0, 0, 600, 2000], 'ocr': True,
+              'blocks': [{'id': f'p1:b{i}', 'page': 1, 'kind': 'text', 'text': text,
+                          'boxes': [None] * len(text), 'confidence': .99, 'method': 'ocr',
+                          'edge': False, 'bbox': [x, y, x2, y + 20]}
+                         for i, (x, x2, y, text) in enumerate([
+                             (80, 550, 300, '请认真贯彻落实。'),
+                             (90, 330, 340, '附件：申请表'),
+                             (380, 550, 380, '（右侧短注）'),
+                             (80, 550, 420, '第四条材料由办公室归档。'),
+                         ])]}]
+    classify_layout(pages)
+    assert all(b['kind'] == 'text' for b in pages[0]['blocks'])

@@ -68,7 +68,7 @@ def native_blocks(page, info):
 
 
 def ocr_blocks(ocr, raw, info):
-    """扫描页：表格区域按单元格网格输出表格块，其余 OCR 行作正文。"""
+    """扫描页：表格区域按单元格网格输出表格块，印章上的字单独标出，其余 OCR 行作正文。"""
     lines, tables = ocr.extract_page(raw, info["number"], info["view_box"])
     blocks = [{"kind": "table", "bbox": table["bbox"], "method": "ocr", "confidence": None,
                "table_data": {"grid": table["grid"], "column_positions": table["column_positions"],
@@ -77,10 +77,13 @@ def ocr_blocks(ocr, raw, info):
               for table in tables]
     for line in lines:
         polygon = line["polygon"]
-        blocks.append({"kind": "text", "text": line["text"], "boxes": line["boxes"],
-                       "bbox": [min(p[0] for p in polygon), min(p[1] for p in polygon),
-                                max(p[0] for p in polygon), max(p[1] for p in polygon)],
-                       "confidence": line["confidence"], "method": "ocr"})
+        block = {"kind": "text", "text": line["text"], "boxes": line["boxes"],
+                 "bbox": [min(p[0] for p in polygon), min(p[1] for p in polygon),
+                          max(p[0] for p in polygon), max(p[1] for p in polygon)],
+                 "confidence": line["confidence"], "method": "ocr"}
+        if line.get("seal"):  # 几乎全红的行：印章上的字或红色版头，不进正文，也不参与落款等版面判断
+            block.update(kind="seal", excluded_reason="红色印章或版头文字（按颜色识别），原页保留")
+        blocks.append(block)
     return blocks
 
 

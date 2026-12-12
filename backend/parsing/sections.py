@@ -126,7 +126,7 @@ def assemble_document(pages, title):
         return last_article is None or number in (last_article + 1, 1) or indented(block)
 
     def structural(block, text):
-        return (block["kind"] in ("table", "document_title")
+        return (block["kind"] in ("table", "document_title", "annex_note")
                 or (bool(title) and "".join(text.split()) == "".join(title.split()))
                 or heading_level(text) in (0, 1, 2)
                 or article_start(block)
@@ -203,6 +203,12 @@ def assemble_document(pages, title):
             if current is None or current["kind"] != "document_title":
                 begin(title or text, "document_title")
             append(block)
+        elif block["kind"] == "annex_note":
+            # 落款下的附注（如联系人及电话）单独一段，不并进前面的附件说明，也不接后文。
+            if current is None or not current.get("note"):
+                begin("附注", "text")
+                current["note"] = True
+            append(block)
         elif ANNEX.fullmatch(text) and not (index + 1 < len(blocks)
                                             and same_row(block, blocks[index + 1])):
             # 附件标识单独成行：附件正文开头，随后的附件标题并入，合成一个附件标题。
@@ -228,7 +234,7 @@ def assemble_document(pages, title):
             append(block)
         else:
             indent = indented(block)
-            if current is None or current["kind"] in ("heading", "document_title", "item") or (
+            if current is None or current["kind"] in ("heading", "document_title", "item") or current.get("note") or (
                     current["kind"] == "text" and current["content"].endswith(SENTENCE_END)
                     and (indent or current["source_spans"][-1]["page"] != block["page"])):
                 begin("说明 / 段落", "text", "paragraph_indent" if indent else "layout")
