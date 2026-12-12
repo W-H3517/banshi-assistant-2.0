@@ -39,7 +39,7 @@ def find_cause(error, kind):
     return None
 
 
-def diagnose(error):
+def diagnose(error, proxy=None):
     """把异常归为证书、密钥、网络、超时或服务端问题，并给出处理建议。"""
     if isinstance(error, FileNotFoundError):
         return "证书问题", "找不到 CA 证书文件；检查 VLLM_CA_CERT 路径（相对项目根目录或绝对路径）"
@@ -61,11 +61,17 @@ def diagnose(error):
         if find_cause(error, ssl.SSLError):
             return "证书问题", "TLS 握手失败：确认 VLLM_BASE_URL 以 https:// 开头"
         cause = error.__cause__ or error
+        if proxy:
+            return "网络问题", (f"经代理 {proxy} 无法连接服务端（{type(cause).__name__}: {cause}）：确认 SSH 隧道"
+                             "（ssh -N -D）仍在运行、端口与 VLLM_PROXY 一致，笔记本的 iNode VPN 已连接")
         return "网络问题", (f"无法连接服务端（{type(cause).__name__}: {cause}）：确认 iNode VPN 已连接、"
                          "地址与端口正确；若 VLLM_BASE_URL 写成 http:// 会被服务端拒绝")
     if isinstance(error, openai.APIStatusError):
         return "服务端问题", f"HTTP {error.status_code}：{error.message}"
     return "未知问题", repr(error)
+
+
+PROXY = None  # main() 读取配置后填入，供 diagnose 给出代理相关建议
 
 
 async def step(title, action):
@@ -77,7 +83,7 @@ async def step(title, action):
         print(f"  失败 · 返回内容不符合预期：{error}")
         return False
     except Exception as error:  # noqa: BLE001 — 自检要把任何失败归类后报告
-        kind, advice = diagnose(error)
+        kind, advice = diagnose(error, PROXY)
         print(f"  失败 · {kind}：{advice}")
         return False
     print(f"  通过（{time.perf_counter() - started:.1f} 秒）{detail}")
@@ -88,11 +94,14 @@ async def main():
     os.environ["MODEL_PROVIDER"] = "vllm"
     settings = Settings.load()
     ca = settings.vllm_ca_cert
+    global PROXY
+    PROXY = settings.vllm_proxy
     print("配置：")
     print(f"  VLLM_BASE_URL = {settings.vllm_base_url}")
     print(f"  VLLM_MODEL    = {settings.model}")
     print(f"  VLLM_CA_CERT  = {ca or '（未设置，使用系统默认信任库）'}"
           + ("" if ca is None else ("（文件存在）" if ca.exists() else "（文件不存在！）")))
+    print(f"  VLLM_PROXY    = {settings.vllm_proxy or '（未设置，直连）'}")
     print(f"  VLLM_API_KEY  = {'已设置' if settings.api_key else '未设置！'}")
     print(f"  VLLM_REASONING_EFFORT = {settings.vllm_reasoning_effort or '（未设置，使用服务端默认值）'}")
     if not settings.api_key:
@@ -103,9 +112,9 @@ async def main():
         return 1
 
     try:
-        http_client = vllm_http_client(ca)
+        http_client = vllm_http_client(ca, settings.vllm_proxy)
     except Exception as error:  # noqa: BLE001
-        kind, advice = diagnose(error)
+        kind, advice = diagnose(error, PROXY)
         print(f"\n失败 · {kind}：{advice}")
         return 1
     client = openai.AsyncOpenAI(base_url=settings.vllm_base_url, api_key=settings.api_key,

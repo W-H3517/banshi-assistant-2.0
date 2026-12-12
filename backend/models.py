@@ -30,13 +30,14 @@ VLLM_CONNECT_RETRIES = 2
 
 
 @cache
-def vllm_http_client(ca_cert):
-    """进程内共用的 vLLM 客户端：只为这一个客户端信任院内 CA，不改全局证书设置。
+def vllm_http_client(ca_cert, proxy=None):
+    """进程内共用的 vLLM 客户端：只为这一个客户端信任院内 CA、走代理，不改全局证书和代理设置。
 
-    ca_cert 为空时用系统默认信任库。空闲连接沿用 httpx 默认 5 秒保持，短于服务端的 75 秒。
+    ca_cert 为空时用系统默认信任库。proxy 为空时直连；如 socks5h://127.0.0.1:10800，
+    只有模型请求经该代理转发，证书校验照旧。空闲连接沿用 httpx 默认 5 秒保持，短于服务端的 75 秒。
     """
     verify = ssl.create_default_context(cafile=ca_cert) if ca_cert else True
-    transport = httpx2.AsyncHTTPTransport(verify=verify, retries=VLLM_CONNECT_RETRIES)
+    transport = httpx2.AsyncHTTPTransport(verify=verify, retries=VLLM_CONNECT_RETRIES, proxy=proxy)
     return httpx2.AsyncClient(transport=transport, timeout=VLLM_TIMEOUT)
 
 
@@ -50,7 +51,7 @@ def create_model(settings, *, http_client=None):
         return OpenAIChatModel(settings.model, provider=provider)
     if settings.provider == "vllm":
         # vLLM 的 OpenAI 兼容接口（HTTPS，院内 CA 签发），每个请求带 Bearer 密钥。
-        client = http_client or vllm_http_client(settings.vllm_ca_cert)
+        client = http_client or vllm_http_client(settings.vllm_ca_cert, settings.vllm_proxy)
         provider = OpenAIProvider(base_url=settings.vllm_base_url, api_key=settings.api_key, http_client=client)
         return OpenAIChatModel(settings.model, provider=provider, profile=VLLM_QWEN_PROFILE)
     provider = OpenAIProvider(api_key=settings.api_key, base_url="https://api.openai.com/v1", http_client=http_client)
