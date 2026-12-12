@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response, Up
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, Field
+from pydantic_ai.messages import ModelMessagesTypeAdapter
 from sqlalchemy import delete, select
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
@@ -20,8 +21,10 @@ from .auth import (
     LoginGuard,
     current_user,
     digest,
+    is_staff,
     password_problem,
     public_user,
+    require_staff,
     session_user,
     set_session_cookie,
 )
@@ -41,8 +44,10 @@ from .db import now as now_iso
 from .experiences import router as experience_router
 from .feedback import router as feedback_router
 from .feedback import user_feedback
+from .images import MAX_IMAGES, find_image, prepare_images
 from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
+from .marks import router as marks_router
 from .parsing import MAX_FILE_BYTES
 from .uploads import MAX_BATCH_FILES, UploadQueue, check_file, clean_name, upload_failure
 from .users import router as users_router
@@ -72,6 +77,12 @@ class DocumentMove(BaseModel):
     folder_id: str | None = None
 
 
+class DocumentTitle(BaseModel):
+    """显示名；留空恢复为原始文件名去掉 .pdf。"""
+
+    title: str = Field(max_length=500)
+
+
 class BatchBody(BaseModel):
     """folder_id 为放入的目录（None 为根目录）；paths 为所选文件在文件夹中的相对路径。"""
 
@@ -86,11 +97,7 @@ class Digests(BaseModel):
 class Turn(BaseModel):
     prompt: str = Field(default="", max_length=12000)
     answers: dict[str, str] = Field(default_factory=dict)
-
-
-def require_admin(user, action):
-    if user.role != "admin":
-        raise HTTPException(403, f"仅管理员可以{action}")
+    images: list[str] = Field(default_factory=list)  # data:image/...;base64,... 前端已压缩
 
 
 async def folder_call(operation):
@@ -154,7 +161,8 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.get("/api/health")
     async def health():
-        return {"ok": True, "model_configured": settings.model_ready}
+        return {"ok": True, "model_configured": settings.model_ready, "image_input": settings.image_input,
+                "max_images": MAX_IMAGES}
 
     @app.post("/api/login")
     async def login(body: Credentials, request: Request, response: Response):
@@ -228,7 +236,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
     @app.get("/api/upload-settings")
     async def upload_settings(user: UserDep):
         """上传前在浏览器里预检用的上限，与后端解析时的检查一致。"""
-        require_admin(user, "上传制度")
+        require_staff(user, "上传制度")
         return {"max_pages": settings.upload_max_pages, "max_file_bytes": MAX_FILE_BYTES,
                 "max_batch_files": MAX_BATCH_FILES}
 
@@ -238,30 +246,36 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.post("/api/folders", status_code=201)
     async def create_folder(body: FolderBody, user: UserDep):
-        require_admin(user, "管理目录")
+        require_staff(user, "管理目录")
         return await folder_call(app.state.db.knowledge.create_folder(body.name, body.parent_id))
 
     @app.patch("/api/folders/{folder_id}")
     async def update_folder(folder_id: str, body: FolderBody, user: UserDep):
         """改名或移动：name 为新名称，parent_id 为移入的上级目录（None 为根目录）。"""
-        require_admin(user, "管理目录")
+        require_staff(user, "管理目录")
         return await folder_call(app.state.db.knowledge.update_folder(folder_id, body.name, body.parent_id))
 
     @app.delete("/api/folders/{folder_id}")
     async def delete_folder(folder_id: str, user: UserDep):
-        require_admin(user, "管理目录")
+        require_staff(user, "管理目录")
         await folder_call(app.state.db.knowledge.delete_folder(folder_id))
         return {"ok": True}
 
     @app.patch("/api/documents/{document_id}")
     async def move_document(document_id: str, body: DocumentMove, user: UserDep):
-        require_admin(user, "移动制度")
+        require_staff(user, "移动制度")
         await folder_call(app.state.db.knowledge.move_document(document_id, body.folder_id))
         return {"ok": True}
 
+    @app.put("/api/documents/{document_id}/title")
+    async def rename_document(document_id: str, body: DocumentTitle, user: UserDep):
+        """改显示名：检索结果、引用和资料库里用它；原始文件名和片段不变，无需重建索引。"""
+        require_staff(user, "修改制度显示名")
+        return {"title": await folder_call(app.state.db.knowledge.rename_document(document_id, body.title))}
+
     @app.post("/api/documents", status_code=201)
     async def upload(file: UploadFile, user: UserDep, folder_id: Annotated[str | None, Form()] = None):
-        require_admin(user, "上传制度")
+        require_staff(user, "上传制度")
         filename = clean_name(file.filename)
         raw = await file.read(MAX_FILE_BYTES + 1)
         failure = check_file(filename, raw)
@@ -275,13 +289,13 @@ def create_app(settings=None, *, agent_factory=create_agent):
     @app.post("/api/documents/existing")
     async def existing_documents(body: Digests, user: UserDep):
         """上传前查重：按文件内容的 SHA-256 返回已在库中的位置。"""
-        require_admin(user, "上传制度")
+        require_staff(user, "上传制度")
         return await app.state.db.knowledge.locations(body.sha256)
 
     @app.post("/api/document-batches", status_code=201)
     async def create_batch(body: BatchBody, user: UserDep):
         """登记要上传的文件清单并建好目录；之后逐份 PUT 文件，后台逐份解析。"""
-        require_admin(user, "上传制度")
+        require_staff(user, "上传制度")
         try:
             return await app.state.uploads.create(user.id, body.folder_id, body.paths)
         except LookupError as exc:
@@ -291,7 +305,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.put("/api/document-batches/{batch_id}/items/{item_id}")
     async def upload_batch_file(batch_id: str, item_id: str, file: UploadFile, user: UserDep):
-        require_admin(user, "上传制度")
+        require_staff(user, "上传制度")
         raw = await file.read(MAX_FILE_BYTES + 1)
         try:
             return await app.state.uploads.receive(batch_id, item_id, raw)
@@ -302,18 +316,18 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.post("/api/document-batches/{batch_id}/retry")
     async def retry_batch(batch_id: str, user: UserDep):
-        require_admin(user, "上传制度")
+        require_staff(user, "上传制度")
         return {"count": await app.state.uploads.retry(batch_id)}
 
     @app.get("/api/document-batches")
     async def upload_batches(user: UserDep):
         """最近的批量上传记录，新的在前。"""
-        require_admin(user, "查看上传记录")
+        require_staff(user, "查看上传记录")
         return await app.state.uploads.batches()
 
     @app.get("/api/document-batches/{batch_id}")
     async def upload_batch_status(batch_id: str, user: UserDep):
-        require_admin(user, "查看上传记录")
+        require_staff(user, "查看上传记录")
         batch = await app.state.uploads.batch(batch_id)
         if batch is None:
             raise HTTPException(404, "上传记录不存在")
@@ -321,7 +335,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.delete("/api/documents/{document_id}")
     async def delete_document(document_id: str, user: UserDep):
-        require_admin(user, "删除制度")
+        require_staff(user, "删除制度")
         if not await app.state.db.knowledge.delete_document(document_id):
             raise HTTPException(404, "制度不存在")
         return {"ok": True}
@@ -336,7 +350,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.get("/api/documents/{document_id}/chunk-preview")
     async def chunk_preview(document_id: str, user: UserDep):
-        preview = await app.state.db.knowledge.preview(document_id, user.role == "admin")
+        preview = await app.state.db.knowledge.preview(document_id, is_staff(user))
         if preview is None:
             raise HTTPException(404, "制度不存在")
         return preview
@@ -378,9 +392,22 @@ def create_app(settings=None, *, agent_factory=create_agent):
     async def turn(conversation_id: str, body: Turn, user: UserDep):
         if any(len(value) > 12000 for value in body.answers.values()):
             raise HTTPException(422, "回答过长")
-        stream = await app.state.chat.start(user, conversation_id, body.prompt, body.answers)
+        # 解码和压缩图片占 CPU，放到线程里做，不阻塞其他请求。
+        images = await asyncio.to_thread(prepare_images, body.images) if body.images else []
+        stream = await app.state.chat.start(user, conversation_id, body.prompt, body.answers, images)
         return StreamingResponse(stream, media_type="text/event-stream", headers={
             "X-Accel-Buffering": "no", "Cache-Control": "no-cache",
+        })
+
+    @app.get("/api/conversations/{conversation_id}/images/{image_id}")
+    async def conversation_image(conversation_id: str, image_id: str, user: UserDep):
+        """提问时附带的图片：存在会话历史里，只有会话本人能取。"""
+        row = await owned(app.state.db, conversation_id, user.id)
+        image = find_image(ModelMessagesTypeAdapter.validate_python(row.history), image_id)
+        if image is None:
+            raise HTTPException(404, "图片不存在")
+        return Response(image.data, media_type=image.media_type, headers={
+            "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
         })
 
     @app.post("/api/conversations/{conversation_id}/stop")
@@ -391,6 +418,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     app.include_router(experience_router)
     app.include_router(feedback_router)
+    app.include_router(marks_router)
     app.include_router(users_router)
 
     frontend = ROOT / "frontend/dist"

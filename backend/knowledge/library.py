@@ -17,6 +17,7 @@ from ..db import (
     User,
 )
 from ..indexing import INDEX_VERSION, prepare_document
+from ..marks import delete_marks, document_marks
 from ..preflight import stale_message
 from .outline import normalize_label
 
@@ -33,7 +34,28 @@ def duplicate_message(location):
 
 # 普通员工在切分预览里能看到的片段字段；其余为管理员诊断信息。
 READER_FIELDS = ("ordinal", "node_id", "parent_id", "title", "chapter", "source", "pages",
-                 "content", "regions", "row", "row_node_id", "header_pages")
+                 "content", "context", "body", "scanned", "regions", "row", "row_node_id", "header_pages")
+# 表格片段开头的抬头行；“所属”即路径，预览里已单独显示，不再重复。
+TABLE_HEAD = ("表格：", "所属：", "说明：", "单位：")
+
+
+def split_display(chunk, units):
+    """把片段文字拆成上文（帽句、表名单位等抬头）和正文，供预览分开显示；入库文字不变。"""
+    content = chunk["content"]
+    if "row" in chunk:
+        head, _, body = content.partition("\n")
+        return head, body
+    if chunk["kind"] == "table":
+        lines = content.split("\n")
+        count = next((i for i, line in enumerate(lines) if not line.startswith(TABLE_HEAD)), len(lines))
+        head = [line for line in lines[:count] if not line.startswith("所属：")]
+        return "\n".join(head), "\n".join(lines[count:])
+    unit = units.get(chunk["unit_id"], {})
+    if "lead_unit_id" in unit:
+        lead = units[unit["lead_unit_id"]]["content"].strip() + "\n"
+        if content.startswith(lead):
+            return lead.strip(), content[len(lead):]
+    return "", content
 
 
 class DuplicateDocument(ValueError):
@@ -139,6 +161,7 @@ class Library:
         async with self.upload_lock, self.db.sessions() as session:
             if await session.get(Document, document_id) is None:
                 return False
+            await delete_marks(session, document_id)
             await session.execute(delete(Chunk).where(Chunk.document_id == document_id))
             await session.execute(delete(DocumentIndex).where(
                 DocumentIndex.document_id == document_id))
@@ -174,17 +197,22 @@ class Library:
 
         所有登录用户都能看片段的正文、所属和位置；diagnostics 为真（管理员）时另带
         token 数、阅读边界、定位状态等诊断信息。parent_id 用于把整表的引用对应到各行片段。
+        context/body 是片段文字拆出的上文与正文；scanned 表示片段含扫描识别（OCR）页的文字。
+        管理员看到全部片段，片段带 excluded（不参与检索）和 mark（标记）；员工看不到不参与检索的片段。
         """
         async with self.db.sessions() as session:
             document = await session.get(Document, document_id)
             if document is None:
                 return None
-            version, meta, nodes = (await session.execute(select(
-                DocumentIndex.version, DocumentIndex.meta, DocumentIndex.nodes,
+            version, meta, nodes, units = (await session.execute(select(
+                DocumentIndex.version, DocumentIndex.meta, DocumentIndex.nodes, DocumentIndex.units,
             ).where(DocumentIndex.document_id == document_id))).one()
-            chunks = (await session.execute(select(
-                Chunk.ordinal, Chunk.node_id, Chunk.content, Chunk.detail,
-            ).where(Chunk.document_id == document_id).order_by(Chunk.ordinal))).all()
+            statement = select(Chunk.id, Chunk.ordinal, Chunk.node_id, Chunk.content, Chunk.detail,
+                               Chunk.excluded).where(Chunk.document_id == document_id)
+            if not diagnostics:
+                statement = statement.where(Chunk.excluded.is_(False))
+            chunks = (await session.execute(statement.order_by(Chunk.ordinal))).all()
+            marks = await document_marks(session, document_id) if diagnostics else {}
         parents = {node["id"]: node["parent_id"] for node in nodes}
         # 表格行片段挂在表格节点下；附上行节点 ID，查表引用的行可单独高亮。
         row_nodes = {(node["parent_id"], node["row"]): node["id"] for node in nodes
@@ -194,9 +222,16 @@ class Library:
                   **({"row_node_id": row_nodes[chunk.node_id, chunk.detail["row"]]}
                      if "row" in chunk.detail else {})}
                  for chunk in chunks]
+        units = {unit["id"]: unit for unit in units}
+        ocr_pages = set(meta["ocr_pages"])
+        for item in items:
+            item["context"], item["body"] = split_display(item, units)
+            item["scanned"] = bool(ocr_pages.intersection(item["pages"]))
         result = {"pages": meta["pages"], "ocr_pages": meta["ocr_pages"], "warnings": meta["warnings"],
                   "document": public_document(document)}
         if diagnostics:
+            for item, chunk in zip(items, chunks, strict=True):
+                item["excluded"], item["mark"] = chunk.excluded, marks.get(chunk.id)
             return {**result, "version": version, "removed_line_count": meta["removed_line_count"],
                     "chunks": items}
         return {**result, "chunks": [{key: item[key] for key in READER_FIELDS if key in item}

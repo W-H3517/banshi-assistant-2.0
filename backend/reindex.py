@@ -1,7 +1,7 @@
 """用库中保存的原 PDF 重建全部检索索引：uv run --locked python -m backend.reindex。
 
 先逐份解析并计算向量，全部成功后在一个事务里替换派生索引；任何一步失败都不改动运行库。
-原 PDF、文档 ID、账号、会话和经验保留。须在后端停止时运行（端口被占用则拒绝）。
+原 PDF、文档 ID、账号、会话、经验和片段标记保留。须在后端停止时运行（端口被占用则拒绝）。
 """
 
 import argparse
@@ -14,6 +14,7 @@ from sqlalchemy import delete, select, text
 from .config import Settings
 from .db import Chunk, Database, Document, DocumentIndex
 from .knowledge import KnowledgeBase
+from .marks import relink
 from .preflight import PORT, check_port
 
 LEGACY_TABLES = ("chunks", "document_parses")  # 更早的索引表，替换时一并移除
@@ -28,8 +29,8 @@ async def rebuild(db, settings):
     prepared = []
     for number, (document_id, filename, digest, raw) in enumerate(originals, 1):
         print(f"[{number}/{len(originals)}] 解析及建立向量：{filename}", flush=True)
-        title, snapshot, vectors = await kb.prepare(filename, raw)
-        prepared.append((document_id, digest, title, snapshot, vectors))
+        _, snapshot, vectors = await kb.prepare(filename, raw)
+        prepared.append((document_id, digest, snapshot, vectors))
     async with db.sessions() as session:
         # SQLite 显式写事务，避免检查与替换之间有上传/删除穿插；异常（含删除后的异常）均回滚。
         await session.execute(text("BEGIN IMMEDIATE"))
@@ -44,11 +45,15 @@ async def rebuild(db, settings):
             await session.execute(delete(DocumentIndex))
             for legacy in LEGACY_TABLES:
                 await session.execute(text(f"DROP TABLE IF EXISTS {legacy}"))
-            for document_id, _, title, snapshot, vectors in prepared:
+            # 显示名由管理员维护，重建不改；只换片段和索引。
+            for document_id, _, snapshot, vectors in prepared:
                 document = documents[document_id]
-                document.title = title
                 document.preview = snapshot["chunks"][0]["content"][:160]
                 KnowledgeBase.store_index(session, document, snapshot, vectors)
+            # 片段 ID 全部换新：标记按正文重新挂上，对不上的标为失效。
+            await session.flush()
+            for document_id in documents:
+                await relink(session, document_id)
             await session.commit()
         except BaseException:
             await session.rollback()

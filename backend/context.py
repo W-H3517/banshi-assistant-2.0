@@ -13,16 +13,21 @@ from pydantic_ai.messages import (
     ModelResponse,
     RetryFeedbackPart,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
+
+from .images import limit_images
 
 # 本地模型单次上下文 65536；已结束轮次的估算上限，其余留给当前轮工具结果（实测单轮可达约 24k）和输出。
 CONTEXT_WINDOW = 65536
 HISTORY_TOKEN_BUDGET = 24000
 # 按远程会话实测，消息内容每字符约 0.55 token，取保守值。
 TOKENS_PER_CHAR = 0.6
+# 一张图片（长边 2048 以内）按约 4000 token 估算，折成字符数参与预算。
+IMAGE_TOKENS = 4000
 COMPACT_NOTE = "早前轮次的检索结果，原文已省略；需要原文时按 node_id 或 document_id 限定重新检索"
 
 
@@ -51,6 +56,8 @@ def part_size(part):
         value = part.args
     else:
         value = getattr(part, "content", "")
+    if isinstance(part, UserPromptPart) and not isinstance(value, str):
+        return sum(len(item) if isinstance(item, str) else IMAGE_TOKENS / TOKENS_PER_CHAR for item in value)
     return len(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str))
 
 
@@ -158,7 +165,8 @@ def drop_rejected(turn):
 def compact_turn(turn):
     """一轮压缩为：用户提问、按原顺序保留的工具调用（返回去掉正文）和最终回答。
 
-    出处放在工具返回里而不是回答文本里，模型不会把它当成自己写过的回答去模仿。没有工具过程的轮次原样返回。"""
+    出处放在工具返回里而不是回答文本里，模型不会把它当成自己写过的回答去模仿。没有工具过程的轮次原样返回。
+    保留下来的模型响应连同思考内容一起保留：Qwen4 的 preserve_thinking 要求历史思考随消息回传。"""
     turn = drop_rejected(turn)
     responses = [message for message in turn if isinstance(message, ModelResponse)]
     calls = {part.tool_call_id for message in responses for part in message.parts
@@ -180,10 +188,12 @@ def compact_turn(turn):
     compacted = []
     for message in turn:
         if message is final:
-            parts = answer
+            parts = [part for part in final.parts if isinstance(part, (ThinkingPart, TextPart))]
         elif isinstance(message, ModelResponse):
-            parts = [part for part in message.parts
-                     if isinstance(part, ToolCallPart) and part.tool_call_id in returns]
+            parts = [part for part in message.parts if isinstance(part, ThinkingPart)
+                     or (isinstance(part, ToolCallPart) and part.tool_call_id in returns)]
+            if not any(isinstance(part, ToolCallPart) for part in parts):
+                parts = []
         else:
             parts = [returns[part.tool_call_id] if isinstance(part, ToolReturnPart) else part
                      for part in message.parts
@@ -264,8 +274,8 @@ def compact_view(messages, budget=None):
 
 @dataclass
 class CompactHistory(AbstractCapability):
-    """每次请求模型前换成压缩视图；不改运行历史，数据库保持原文。"""
+    """每次请求模型前换成压缩视图，并只保留最近几张图片；不改运行历史，数据库保持原文。"""
 
     async def prepare_model_request(self, ctx, request_context):
-        request_context.messages = compact_view(request_context.messages).messages
+        request_context.messages = limit_images(compact_view(request_context.messages).messages)
         return request_context

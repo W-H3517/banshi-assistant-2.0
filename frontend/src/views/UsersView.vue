@@ -1,5 +1,8 @@
 <script setup lang="ts">
-/** 管理员管理账号：新建、批量导入、改姓名和角色、停用启用、重置密码、强制下线，查看操作记录。 */
+/**
+ * 高级管理员管理账号：新建、批量导入、改姓名、授予或撤销管理员、停用启用、重置密码、强制下线，查看操作记录。
+ * 高级管理员账号只能在后台用脚本设置，这里只能改其姓名、强制下线。
+ */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Upload } from '@element-plus/icons-vue'
@@ -8,13 +11,13 @@ import { guard, showError } from '../feedback'
 import { useAuthStore } from '../stores/auth'
 
 interface ManagedUser {
-  id: string; username: string; name: string; role: 'admin' | 'employee'; disabled: boolean
+  id: string; username: string; name: string; role: 'admin' | 'manager' | 'employee'; disabled: boolean
   must_change_password: boolean; created_at: string | null; last_login_at: string | null; sessions: number
 }
 interface UserEvent { id: string; action: string; detail: string; created_at: string; actor: string; target: string }
 
 const auth = useAuthStore()
-const roleText = { admin: '管理员', employee: '普通员工' }
+const roleText = { admin: '高级管理员', manager: '管理员', employee: '普通员工' }
 const actionText: Record<string, string> = {
   create: '新建账号', rename: '改姓名', role: '改角色', disable: '停用', enable: '启用',
   reset_password: '重置密码', logout: '强制下线',
@@ -48,6 +51,7 @@ async function toggleEvents() {
 
 /** 新建与编辑共用一个对话框；编辑时不填账号和密码。 */
 const editor = reactive({ open: false, id: '', username: '', name: '', role: 'employee' as ManagedUser['role'], password: '', saving: false })
+const editingSuper = computed(() => editor.role === 'admin')
 function openCreate() {
   Object.assign(editor, { open: true, id: '', username: '', name: '', role: 'employee', password: '' })
 }
@@ -58,7 +62,8 @@ async function saveEditor() {
   editor.saving = true
   try {
     if (editor.id) {
-      await api(`/admin/users/${editor.id}`, { method: 'PATCH', body: JSON.stringify({ name: editor.name, role: editor.role }) })
+      const change = editingSuper.value ? { name: editor.name } : { name: editor.name, role: editor.role }
+      await api(`/admin/users/${editor.id}`, { method: 'PATCH', body: JSON.stringify(change) })
       ElMessage.success('已保存')
     } else {
       await api('/admin/users', { method: 'POST', body: JSON.stringify({
@@ -134,7 +139,7 @@ onMounted(load)
       <el-table v-loading="loading" :data="shown" size="small" :row-class-name="rowClass">
         <el-table-column prop="username" label="账号" min-width="110" />
         <el-table-column prop="name" label="姓名" min-width="90" />
-        <el-table-column label="角色" width="90"><template #default="{ row }">{{ roleText[row.role as ManagedUser['role']] }}</template></el-table-column>
+        <el-table-column label="角色" width="100"><template #default="{ row }">{{ roleText[row.role as ManagedUser['role']] }}</template></el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag v-if="row.disabled" type="info" size="small">已停用</el-tag>
@@ -147,9 +152,9 @@ onMounted(load)
         <el-table-column label="操作" min-width="260">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="primary" size="small" @click="openReset(row)">重置密码</el-button>
+            <el-button link type="primary" size="small" :disabled="row.role === 'admin'" @click="openReset(row)">重置密码</el-button>
             <el-button link type="primary" size="small" :disabled="!row.sessions" @click="forceLogout(row)">强制下线</el-button>
-            <el-button link :type="row.disabled ? 'primary' : 'danger'" size="small" :disabled="row.id === auth.user?.id" @click="toggleDisabled(row)">
+            <el-button link :type="row.disabled ? 'primary' : 'danger'" size="small" :disabled="row.role === 'admin'" @click="toggleDisabled(row)">
               {{ row.disabled ? '启用' : '停用' }}
             </el-button>
           </template>
@@ -172,8 +177,9 @@ onMounted(load)
         </el-form-item>
         <el-form-item label="姓名"><el-input v-model="editor.name" maxlength="40" /></el-form-item>
         <el-form-item label="角色">
-          <el-radio-group v-model="editor.role" :disabled="editor.id === auth.user?.id">
-            <el-radio value="employee">普通员工</el-radio><el-radio value="admin">管理员</el-radio>
+          <span v-if="editingSuper" class="hint">高级管理员（只能在后台用脚本设置）</span>
+          <el-radio-group v-else v-model="editor.role">
+            <el-radio value="employee">普通员工</el-radio><el-radio value="manager">管理员</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-form-item v-if="!editor.id" label="初始密码">

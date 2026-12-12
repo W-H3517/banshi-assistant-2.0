@@ -7,9 +7,16 @@ export const useAuthStore = defineStore('auth', {
     /** 是否已向后端确认过登录状态；路由守卫据此只确认一次。 */
     restored: false,
     modelReady: true,
+    /** 当前模型能否随提问附带图片，以及一次最多几张。 */
+    imageInput: false,
+    maxImages: 0,
   }),
   getters: {
-    isAdmin: state => state.user?.role === 'admin',
+    /** 管理员或高级管理员：管理工作台、经验审核、回答反馈。 */
+    isStaff: state => state.user?.role === 'admin' || state.user?.role === 'manager',
+    /** 高级管理员：另可管理用户。 */
+    isSuper: state => state.user?.role === 'admin',
+    roleText: state => ({ admin: '高级管理员', manager: '管理员' } as Record<string, string>)[state.user?.role ?? ''] ?? '普通员工',
   },
   actions: {
     async restore() {
@@ -28,7 +35,10 @@ export const useAuthStore = defineStore('auth', {
       await api('/logout', { method: 'POST' })
     },
     async checkModel() {
-      this.modelReady = (await api<{ model_configured: boolean }>('/health')).model_configured
+      const health = await api<{ model_configured: boolean; image_input: boolean; max_images: number }>('/health')
+      this.modelReady = health.model_configured
+      this.imageInput = health.image_input
+      this.maxImages = health.max_images
     },
   },
 })

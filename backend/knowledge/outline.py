@@ -16,6 +16,8 @@ STALE = "节点不存在或索引已更新，请重新搜索或定位"
 
 class Outline:
     def __init__(self, document_id, title, meta, nodes):
+        # 根节点名取当前显示名：索引里存的是解析时的文件名，改显示名不必重建。
+        nodes = [{**nodes[0], "label": title}, *nodes[1:]]
         self.document_id, self.title, self.meta, self.nodes = document_id, title, meta, nodes
         self.root = nodes[0]
         self.generation = self.root["id"].split(":")[0]

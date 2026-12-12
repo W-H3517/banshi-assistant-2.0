@@ -2,6 +2,7 @@ from backend.config import Settings
 from backend.embeddings import LocalEmbeddings
 from backend.indexing.chunks import build_chunks
 from backend.indexing.structure import build_structure
+from backend.knowledge.library import split_display
 from backend.parsing.ocr import char_boxes
 from backend.parsing.sections import assemble_document
 
@@ -62,6 +63,10 @@ def test_long_list_splits_per_item_and_repeats_cap_without_highlighting_it():
     assert not any(c['content'] == '第十五条办公室的主要职责包括：' for c in chunks)
     # 阅读单元里帽句只存一份。
     assert sum(u['content'].startswith('第十五条') for u in structure['units']) == 1
+    # 切分预览把帽句作为上文与正文分开显示。
+    units = {u['id']: u for u in structure['units']}
+    assert split_display(items[1], units) == (cap.strip(), '(二）' + filler + '。')
+    assert split_display(chunks[-1], units) == ('', '本条所列职责由办公室统一负责。')
 
 
 def test_item_subtitle_and_indented_body_stay_in_item():

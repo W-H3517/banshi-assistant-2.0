@@ -110,6 +110,9 @@ const roleText = (message: Pick<Message, 'role'>) => message.role === 'user' ? '
 onMounted(() => guard(async () => {
   await Promise.all([load(), library.loadDocuments(), experiences.refresh()])
 }))
+/** 制度引用显示当前显示名（改名后历史回答也随之更新）；已删除的保留当时的名称。 */
+const sourceTitle = (source: Source) =>
+  source.kind === 'document' ? library.titles.get(source.id) ?? source.title : source.title
 </script>
 
 <template>
@@ -202,7 +205,7 @@ onMounted(() => guard(async () => {
               <div class="sources">
                 <button v-for="source in current.sources" :key="sourceKey(source)" :disabled="!sourceAvailable(source)" @click="openSource(source)">
                   <i :class="source.kind">{{ source.kind === 'experience' ? '经验' : '制度' }}</i>
-                  {{ source.title }}<template v-if="source.kind === 'document'"> · 第 {{ source.page }} 页</template>
+                  {{ sourceTitle(source) }}<template v-if="source.kind === 'document'"> · 第 {{ source.page }} 页</template>
                   <template v-if="!sourceAvailable(source)">（已删除或下架）</template>
                 </button>
               </div>

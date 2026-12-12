@@ -4,20 +4,29 @@
  * 两种模式：切分预览（默认，叠加检索片段的高亮）和原文（只显示 PDF）。
  * 传入 focusNodes 时，属于这些段落的片段作为“被引用片段”突出显示并滚动到位。
  */
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, triggerRef, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { VuePDF } from '@tato30/vue-pdf/minimal'
 import { getDocument, GlobalWorkerOptions, type PDFDocumentLoadingTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { api, isAbortError, sessionSignal, type Document } from '../api'
 
 interface Region { page: number; x: number; y: number; width: number; height: number }
+interface Mark { id: string; excluded: boolean; problem: boolean; note: string; lost: boolean; updated_at: string; updated_by: string }
+interface MarkEvent { action: string; note: string; created_at: string; actor: string }
 interface Chunk {
   ordinal: number; node_id: string; parent_id: string | null; title: string; pages: number[]; content: string
   regions: Region[]; row?: number; row_node_id?: string; header_pages?: number[]
+  /** 片段文字拆出的上文（帽句、表名与单位）和正文，content 为两者合起来的入库文字。 */
+  context: string; body: string
+  /** 片段含扫描识别页的文字。 */
+  scanned: boolean
   source: { document_title: string; filename: string; chapter: string; article: string }
   // 以下为诊断信息，后端只返回给管理员。
   token_count?: number; location_status?: 'complete' | 'partial' | 'unlocated'
   boundary_status?: 'confirmed' | 'uncertain' | 'broken'; boundary_reasons?: string[]; warnings?: string[]
+  /** 不参与检索及标记，只返回给管理员；员工拿不到不参与检索的片段。 */
+  excluded?: boolean; mark?: Mark | null
 }
 interface Preview {
   pages: { number: number; width: number; height: number }[]
@@ -33,8 +42,10 @@ const props = defineProps<{
   focusNodes?: string[]
   /** 窄栏布局：片段详情放在页面下方而不是右侧。 */
   stacked?: boolean
+  /** 打开后直接选中的片段序号（片段标记列表用）。 */
+  ordinal?: number
 }>()
-const emit = defineEmits<{ loaded: [document: Document] }>()
+const emit = defineEmits<{ loaded: [document: Document]; marked: [] }>()
 GlobalWorkerOptions.workerSrc = workerUrl
 
 const mode = ref<'chunks' | 'pdf'>('chunks')
@@ -52,7 +63,14 @@ const hovered = ref<number[]>([])
 const pinned = ref<number | null>(null)
 const pinnedGroup = ref<number[]>([])
 const colors = ['var(--chunk-yellow)', 'var(--chunk-green)', 'var(--chunk-violet)', 'var(--chunk-orange)']
-const statusLabels = { complete: '已定位', partial: '部分定位，请核对', unlocated: '未定位，未猜测原文位置' }
+const statusLabels = { complete: '完整', partial: '部分', unlocated: '未定位' }
+/** 逐个翻看某一类片段（未定位、不参与检索、有问题）时，上一/下一只在这类片段间切换。 */
+type Group = 'unlocated' | 'excluded' | 'problem'
+const groupLabels: Record<Group, string> = { unlocated: '未定位', excluded: '不参与', problem: '有问题' }
+const browsing = ref<Group | null>(null)
+const saving = ref(false)
+const noteDraft = ref('')
+const history = ref<MarkEvent[]>()
 
 const cited = computed(() => {
   const focus = new Set(props.focusNodes || [])
@@ -64,6 +82,25 @@ const cited = computed(() => {
 const activeId = computed(() => hovered.value[0] ?? pinned.value)
 const active = computed(() => result.value?.chunks.find(c => c.ordinal === activeId.value))
 const choices = computed(() => hovered.value.length ? hovered.value : pinnedGroup.value)
+const staff = computed(() => result.value?.removed_line_count !== undefined)
+const groups = computed(() => {
+  const chunks = result.value?.chunks || []
+  return {
+    unlocated: chunks.filter(c => !c.regions.length).map(c => c.ordinal),
+    excluded: chunks.filter(c => c.excluded).map(c => c.ordinal),
+    problem: chunks.filter(c => c.mark?.problem).map(c => c.ordinal),
+  }
+})
+const byOrdinal = computed(() => new Map((result.value?.chunks || []).map(c => [c.ordinal, c])))
+const sequence = computed(() => browsing.value ? groups.value[browsing.value] : (result.value?.chunks || []).map(c => c.ordinal))
+const position = computed(() => activeId.value === null ? -1 : sequence.value.indexOf(activeId.value))
+const activePath = computed(() => {
+  const chunk = active.value
+  if (!chunk) return ''
+  const path = [chunk.source.chapter, chunk.source.article].filter(Boolean).join(' › ') || chunk.title
+  const row = chunk.row !== undefined ? ` · 表格第 ${chunk.row} 行` : ''
+  return `${path}${row} · 第 ${chunk.pages.join('、')} 页`
+})
 const pageRegions = computed(() => {
   const grouped: Record<number, (Region & { ordinal: number })[]> = {}
   for (const chunk of result.value?.chunks || []) for (const rect of chunk.regions) {
@@ -79,12 +116,16 @@ let closed = false
 
 function highlight(ordinal: number) {
   const isCited = cited.value.has(ordinal)
-  const background = isCited ? 'var(--primary)' : colors[ordinal % colors.length]
+  const chunk = byOrdinal.value.get(ordinal)
+  // 不参与检索：灰色斜纹；有问题：红框。
+  const background = chunk?.excluded ? 'repeating-linear-gradient(45deg, #8a8f98 0 2px, transparent 2px 6px)'
+    : isCited ? 'var(--primary)' : colors[ordinal % colors.length]
   let opacity: number
-  if (activeId.value === ordinal) opacity = .45
+  if (activeId.value === ordinal) opacity = .55
   else if (cited.value.size) opacity = isCited ? .28 : .07
-  else opacity = activeId.value === null ? .25 : .1
-  return { background, opacity }
+  else opacity = activeId.value === null ? .3 : .12
+  if (chunk?.excluded) opacity = activeId.value === ordinal ? .6 : .35
+  return { background, opacity, outline: chunk?.mark?.problem ? '2px solid var(--danger)' : undefined }
 }
 function sheetHeight(item: { width: number; height: number }) {
   return pageWidth.value * item.height / item.width
@@ -135,7 +176,42 @@ function hits(event: MouseEvent, number: number) {
   return [...new Set((pageRegions.value[number] || []).filter(r =>
     x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height).map(r => r.ordinal))]
 }
+function step(delta: number) {
+  const id = sequence.value[position.value + delta]
+  if (id !== undefined) selectChunk(id)
+}
+function toggleGroup(group: Group) {
+  browsing.value = browsing.value === group ? null : group
+  if (browsing.value) selectChunk(groups.value[group][0]!)
+}
+async function saveMark(change: { excluded?: boolean; problem?: boolean; note?: string }) {
+  const chunk = active.value
+  if (!chunk || !result.value) return
+  const current = { excluded: !!chunk.excluded, problem: !!chunk.mark?.problem, note: chunk.mark?.note ?? '' }
+  saving.value = true
+  try {
+    const mark = await api<Mark>(`/documents/${props.documentId}/chunks/${chunk.ordinal}/mark`, {
+      method: 'PUT', body: JSON.stringify({ ...current, ...change }),
+    })
+    chunk.mark = mark; chunk.excluded = mark.excluded
+    noteDraft.value = mark.note; history.value = undefined
+    triggerRef(result)
+    emit('marked')
+    // 翻看的这一类里已经没有当前片段时，退出逐个翻看。
+    if (browsing.value && !groups.value[browsing.value].length) browsing.value = null
+  } catch (cause) {
+    if (!isAbortError(cause)) ElMessage.error(cause instanceof Error ? cause.message : '保存失败')
+  } finally { saving.value = false }
+}
+async function loadHistory(event: Event) {
+  const mark = active.value?.mark
+  if (!(event.target as HTMLDetailsElement).open || !mark) return
+  try { history.value = await api<MarkEvent[]>(`/chunk-marks/${mark.id}/events`) } catch (cause) {
+    if (!isAbortError(cause)) ElMessage.error(cause instanceof Error ? cause.message : '读取记录失败')
+  }
+}
 function pinAt(event: MouseEvent, number: number) {
+  browsing.value = null
   pinnedGroup.value = hits(event, number)
   pinned.value = pinnedGroup.value[0] ?? null
   hovered.value = []
@@ -148,6 +224,11 @@ function reportError(cause: unknown) {
 /** 定位到要看的位置：有被引用片段时固定第一个并滚到它，否则滚到指定页。 */
 function reveal() {
   if (!result.value) return
+  if (props.ordinal !== undefined && byOrdinal.value.has(props.ordinal)) {
+    mode.value = 'chunks'
+    selectChunk(props.ordinal)
+    return
+  }
   const page = props.page ?? 1
   const chunks = result.value.chunks.filter(c => cited.value.has(c.ordinal))
   const chunk = chunks.find(c => c.pages.includes(page)) ?? chunks[0]
@@ -164,7 +245,7 @@ function reveal() {
 
 async function load() {
   loading.value = true; error.value = ''; result.value = undefined
-  hovered.value = []; pinned.value = null; pinnedGroup.value = []; rendered.value = new Set()
+  hovered.value = []; pinned.value = null; pinnedGroup.value = []; rendered.value = new Set(); browsing.value = null
   request?.abort()
   request = new AbortController()
   const signal = AbortSignal.any([request.signal, sessionSignal()])
@@ -213,7 +294,8 @@ async function load() {
 }
 
 watch(() => props.documentId, load, { immediate: true })
-watch(() => [props.page, (props.focusNodes || []).join()], reveal)
+watch(activeId, () => { noteDraft.value = active.value?.mark?.note ?? ''; history.value = undefined })
+watch(() => [props.page, (props.focusNodes || []).join(), props.ordinal], reveal)
 onBeforeUnmount(() => {
   closed = true; request?.abort(); resizeObserver?.disconnect(); pageObserver?.disconnect()
   for (const item of pdfPages.value) item.cancel()
@@ -227,7 +309,14 @@ onBeforeUnmount(() => {
         <button role="tab" :aria-selected="mode === 'chunks'" :class="{ on: mode === 'chunks' }" @click="mode = 'chunks'">切分预览</button>
         <button role="tab" :aria-selected="mode === 'pdf'" :class="{ on: mode === 'pdf' }" @click="mode = 'pdf'">原文</button>
       </div>
-      <span v-if="mode === 'chunks' && !stacked" class="hint">悬停查看片段，点击固定</span>
+      <template v-if="mode === 'chunks' && result">
+        <template v-for="(label, group) in groupLabels" :key="group">
+          <el-button
+            v-if="groups[group].length" size="small" :type="browsing === group ? 'primary' : 'default'"
+            :aria-pressed="browsing === group" @click="toggleGroup(group)"
+          >{{ label }} {{ groups[group].length }}</el-button>
+        </template>
+      </template>
       <span class="grow"></span>
       <template v-if="result">
         <span>第</span>
@@ -269,31 +358,49 @@ onBeforeUnmount(() => {
           <template v-if="active">
             <div class="detail-head">
               <strong>{{ cited.has(active.ordinal) ? '被引用片段' : `片段 ${active.ordinal + 1}` }}</strong>
-              <span class="pill">{{ [active.source.chapter, active.source.article].filter(Boolean).join(' · ') || active.title }}</span>
-              <span class="pill">第 {{ active.pages.join('、') }} 页</span>
+              <span class="source-type" :class="{ scanned: active.scanned }">{{ active.scanned ? '扫描' : '文本' }}</span>
+              <span v-if="active.excluded" class="state excluded">不参与检索</span>
+              <span v-if="active.mark?.problem" class="state problem">有问题</span>
+              <span v-if="browsing && position >= 0" class="pill">{{ position + 1 }}/{{ sequence.length }}</span>
               <span class="grow"></span>
-              <el-button size="small" text :disabled="active.ordinal === 0" aria-label="上一片段" @click="selectChunk(active.ordinal - 1)">‹</el-button>
-              <el-button size="small" text :disabled="active.ordinal === result.chunks.length - 1" aria-label="下一片段" @click="selectChunk(active.ordinal + 1)">›</el-button>
+              <el-button size="small" text :disabled="position <= 0" aria-label="上一片段" @click="step(-1)">‹</el-button>
+              <el-button size="small" text :disabled="position < 0 || position === sequence.length - 1" aria-label="下一片段" @click="step(1)">›</el-button>
             </div>
-            <p v-if="active.row !== undefined" class="note">表格第 {{ active.row }} 行，表头在第 {{ active.header_pages?.join('、') }} 页；高亮为本行实际所在的单元格。</p>
-            <pre class="content">{{ active.content }}</pre>
-            <div v-if="active.token_count !== undefined" class="diagnostics">
-              <div class="diagnostics-title"><span>诊断信息</span><span class="pill">仅管理员可见</span></div>
+            <div class="path">{{ activePath }}</div>
+            <div v-if="active.context" class="context">{{ active.context }}</div>
+            <pre class="content">{{ active.body }}</pre>
+            <div v-if="staff" class="marking">
+              <div class="actions">
+                <el-button size="small" :loading="saving" @click="saveMark({ excluded: !active.excluded })">{{ active.excluded ? '恢复参与检索' : '不参与检索' }}</el-button>
+                <el-button size="small" :loading="saving" :type="active.mark?.problem ? 'default' : 'danger'" plain @click="saveMark({ problem: !active.mark?.problem })">{{ active.mark?.problem ? '取消有问题' : '标记有问题' }}</el-button>
+              </div>
+              <template v-if="active.mark && (active.mark.problem || active.mark.excluded || active.mark.note)">
+                <el-input v-model="noteDraft" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" maxlength="500" placeholder="说明（可选），如：页眉混入正文" />
+                <div class="actions">
+                  <el-button v-if="noteDraft.trim() !== active.mark.note" size="small" type="primary" :loading="saving" @click="saveMark({ note: noteDraft })">保存说明</el-button>
+                  <span class="meta">{{ active.mark.updated_by }} · {{ new Date(active.mark.updated_at).toLocaleString('zh-CN') }}</span>
+                </div>
+              </template>
+              <details v-if="active.mark" @toggle="loadHistory">
+                <summary>操作记录</summary>
+                <p v-for="(item, index) in history || []" :key="index" class="meta">
+                  {{ new Date(item.created_at).toLocaleString('zh-CN') }} · {{ item.actor }} · {{ item.action }}<template v-if="item.note">：{{ item.note }}</template>
+                </p>
+              </details>
+            </div>
+            <details v-if="active.token_count !== undefined" class="diagnostics">
+              <summary class="diagnostics-title">诊断信息</summary>
               <dl>
                 <dt>片段</dt><dd>#{{ active.ordinal + 1 }} · {{ active.token_count }} tokens</dd>
-                <dt>阅读边界</dt><dd>{{ active.boundary_status === 'confirmed' ? '已按结构确认' : '需核对原页' }}</dd>
-                <dt>高亮定位</dt><dd :class="{ warn: active.location_status !== 'complete' }">{{ statusLabels[active.location_status!] }}</dd>
+                <dt>阅读边界</dt><dd>{{ active.boundary_status === 'confirmed' ? '已确认' : '未确认' }}</dd>
+                <dt>高亮定位</dt><dd>{{ statusLabels[active.location_status!] }}</dd>
                 <template v-if="result.removed_line_count !== undefined"><dt>排除块</dt><dd>本文件 {{ result.removed_line_count }} 个页边、脚注、目录或落款块</dd></template>
               </dl>
-              <p v-for="reason in active.boundary_reasons" :key="reason" class="warn">{{ reason }}</p>
-              <p v-for="warning in active.warnings" :key="warning" class="warn">{{ warning }}</p>
-            </div>
+            </details>
           </template>
-          <p v-else class="note">
-            {{ stacked ? '点击页面上的高亮区域查看片段。' : '将鼠标移到高亮区域查看片段，点击可固定。' }}
-            <el-button v-if="result.chunks.length" size="small" text type="primary" @click="selectChunk(0)">从第一个片段开始</el-button>
+          <p v-else-if="result.chunks.length" class="note">
+            <el-button size="small" text type="primary" @click="selectChunk(0)">从第一个片段开始</el-button>
           </p>
-          <p v-for="warning in result.warnings" :key="warning" class="warn">{{ warning }}</p>
         </aside>
       </template>
     </div>
@@ -305,7 +412,6 @@ onBeforeUnmount(() => {
 .tools { flex-shrink: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); color: var(--text-2); }
 .tools .el-input-number { width: 52px; }
 .grow { flex: 1; }
-.hint { color: var(--text-3); }
 .failure { display: flex; gap: 12px; padding: 12px 16px; }
 .body { flex: 1; min-height: 0; display: flex; }
 .stacked .body { flex-direction: column; }
@@ -319,20 +425,31 @@ onBeforeUnmount(() => {
 .detail-head strong { font-size: var(--fs); font-weight: 600; }
 .detail-head .el-button { margin: 0; padding: 0 8px; font-size: var(--fs-l); }
 .pill { display: inline-flex; align-items: center; min-width: 0; min-height: 22px; padding: 2px 8px; border-radius: var(--radius-s); background: var(--sidebar); color: var(--text-2); font-size: var(--fs-xs); line-height: 1.5; overflow-wrap: anywhere; }
+.path { margin-bottom: 8px; color: var(--text-3); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.context { margin-bottom: 6px; padding: 0 0 0 10px; border-left: 3px solid var(--border-strong); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.source-type { padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-s); color: var(--text-2); font-size: var(--fs-xs); line-height: 20px; }
+.source-type.scanned { border-color: var(--warn); color: var(--warn); }
 .content { margin: 0 0 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); font: inherit; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .stacked .content { max-height: 9em; overflow: auto; }
 .reader { container: document-reader / inline-size; }
 @container document-reader (max-width: 720px) {
   .body { flex-direction: column; }
   .detail { width: auto; max-height: 38%; border-left: 0; border-top: 1px solid var(--border); }
-  .hint { display: none; }
 }
 .note { margin: 0 0 10px; color: var(--text-3); }
-.warn { margin: 6px 0 0; color: var(--warn); }
 .overlap { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; color: var(--text-2); }
 .overlap .el-button { margin: 0; }
 .diagnostics { padding: 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius); font-size: var(--fs-xs); }
-.diagnostics-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; color: var(--text-3); }
+.diagnostics-title { color: var(--text-3); cursor: pointer; }
+.diagnostics[open] .diagnostics-title { margin-bottom: 8px; }
+.state { padding: 0 6px; border-radius: var(--radius-s); font-size: var(--fs-xs); line-height: 22px; }
+.state.excluded { background: var(--sidebar); color: var(--text-2); }
+.state.problem { background: var(--danger); color: #fff; }
+.marking { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.marking .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.marking .actions .el-button { margin: 0; }
+.marking summary { color: var(--text-3); font-size: var(--fs-xs); cursor: pointer; }
+.meta { margin: 4px 0 0; color: var(--text-3); font-size: var(--fs-xs); }
 .diagnostics dl { display: grid; grid-template-columns: 64px 1fr; gap: 6px 10px; margin: 0; color: var(--text-2); }
 .diagnostics dt { color: var(--text-3); }
 .diagnostics dd { margin: 0; }

@@ -29,8 +29,11 @@ DEEPSEEK_MODEL=deepseek-flash
 # 或院内 GPU 服务器上的 vLLM（需连接 iNode VPN）：
 #   MODEL_PROVIDER=vllm、VLLM_API_KEY、VLLM_MODEL=qwen、VLLM_BASE_URL=https://10.8.58.66:8000/v1、
 #   VLLM_CA_CERT=certs/vllm-ca.crt（院内 CA 证书，不入库）
-#   可选 VLLM_REASONING_EFFORT=off|low|high|xhigh（留空使用服务端默认值）
-#   配好后运行 uv run --locked python scripts/check_llm.py 自检连通、密钥与工具调用
+#   可选 VLLM_PROXY=socks5h://127.0.0.1:10800：本机没有 VPN 时，经 ssh -N -D 10800 借另一台已连 VPN 的
+#     电脑转发，只有模型请求走该代理；留空直连。也支持 socks5://、http://、https:// 代理
+#   可选 VLLM_REASONING_EFFORT=off|low|high|xhigh（留空使用服务端默认值，Qwen4 服务当前为 high）
+#   vLLM / OpenAI 下聊天框可附带图片提问（每次最多 5 张，自动压缩）；思考内容不展示，但随历史回传
+#   配好后运行 uv run --locked python scripts/check_llm.py 自检连通、密钥、工具调用、图片和思考回传
 # 可选 OPENING_SEARCH=on|off：每轮先用用户原话自动检索一次（默认 off，暂停中）
 # 可选 UPLOAD_MAX_PAGES=100：上传 PDF 的页数上限（1–200，默认 100），浏览器预检和后端解析都按它检查
 ```
@@ -100,21 +103,34 @@ uv run --locked python -m backend --host 0.0.0.0 --https
 
 ## 账号与登录
 
-新数据库只自动建一个管理员账号 `admin`，初始密码 `demo12345`。旧库里原有的 alice、bob 等账号保留。
+新数据库只自动建一个高级管理员账号 `admin`，初始密码 `demo12345`。旧库里原有的 alice、bob 等账号保留。
 
 - **初始密码必须改**：凡是用 `demo12345` 登录的账号，以及用下面脚本设置过密码的账号，登录后只能进入「修改密码」页，改完才能使用。新密码至少 8 位，不能与账号相同，不能是 `demo12345`。
 - **自己改密码**：左下角钥匙图标进入「修改密码」，需输入原密码；改完后该账号在其他电脑、浏览器上的登录全部退出，当前浏览器保留。
 - **登录保持**：7 天不使用才需要重新登录，期间每天使用会自动顺延。掉线后重新登录会回到原来的页面。
 - **试错锁定**：同一账号连续输错 8 次锁定 15 分钟；同一台电脑每分钟最多尝试 20 次。锁定计数在内存里，重启后端即解除。
 
-**用户管理**（管理员，左侧「用户管理」）：新建账号（管理员填初始密码）；批量导入（粘贴“账号,姓名”两列，共用一个初始密码，有一行不合格整批不导入）；改姓名和角色；重置密码（该账号立即下线，下次登录须改密）；停用 / 启用（停用即下线、不能登录，聊天和经验等记录保留，不提供删除）；强制下线；查看操作记录。不能停用或降级自己，至少保留一个启用中的管理员。账号只能用 2–40 位字母、数字、下划线、点或连字符。
+**三类角色**：
 
-管理员自己忘记密码、进不了网页时，在服务器上用脚本重置（新密码输入两次、不回显；设置后该账号需重新登录，并在首次登录后改成自己的密码；也可用来新增员工账号）：
+| 角色 | 能做什么 | 怎么授予 |
+| --- | --- | --- |
+| 高级管理员 | 管理员的全部权限，另加「用户管理」 | 只能在服务器上用脚本授予或撤销；升级前原有的管理员账号自动成为高级管理员 |
+| 管理员 | 管理制度库（上传、目录、移动、删除）、「管理工作台」审核经验、「回答反馈」 | 高级管理员在「用户管理」里把普通员工设为管理员，也可降回 |
+| 普通员工 | 问答、浏览知识库、记录经验、给回答点赞点踩 | 默认角色 |
+
+**用户管理**（仅高级管理员，左侧「用户管理」）：新建账号（填初始密码，角色可选普通员工或管理员）；批量导入（粘贴“账号,姓名”两列，共用一个初始密码，都是普通员工，有一行不合格整批不导入）；改姓名、在普通员工和管理员之间切换；重置密码（该账号立即下线，下次登录须改密）；停用 / 启用（停用即下线、不能登录，聊天和经验等记录保留，不提供删除）；强制下线；查看操作记录。高级管理员账号在网页上只能改姓名、强制下线，不能改角色、停用或重置密码。账号只能用 2–40 位字母、数字、下划线、点或连字符。
+
+服务器上的账号脚本（新密码输入两次、不回显；设置密码后该账号需重新登录，并在首次登录后改成自己的密码）：
 
 ```powershell
-uv run --locked python scripts/set_password.py zhangsan --name 张三
-uv run --locked python scripts/set_password.py zhangsan
+uv run --locked python scripts/set_password.py admin                        # 重置已有账号的密码
+uv run --locked python scripts/set_password.py zhangsan --name 张三           # 新增普通员工
+uv run --locked python scripts/set_password.py lisi --name 李四 --role super  # 新增高级管理员
+uv run --locked python scripts/set_password.py zhangsan --role super         # 已有账号设为高级管理员（不改密码）
+uv run --locked python scripts/set_password.py zhangsan --role employee      # 撤销为普通员工（不改密码）
 ```
+
+`--role` 可选 `super`（高级管理员）、`manager`（管理员）、`employee`（普通员工）。不能撤销最后一个启用中的高级管理员。
 
 管理员也看不到其他人的聊天。
 

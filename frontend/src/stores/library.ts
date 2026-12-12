@@ -13,6 +13,10 @@ export const useLibraryStore = defineStore('library', {
     search: '',
   }),
   getters: {
+    /** 制度 ID → 当前显示名：历史回答里的引用也显示改后的名称。 */
+    titles(state) {
+      return new Map(state.all.map(doc => [doc.id, doc.title]))
+    },
     /** 目录 ID → 从根开始的完整路径，如“人事/考勤”。 */
     paths(state) {
       const byId = new Map(state.folders.map(folder => [folder.id, folder]))

@@ -10,6 +10,8 @@ export const useChatStore = defineStore('chat', {
     /** 正在退出登录：期间不发起新的一轮，也不提示由退出引起的停止。 */
     signingOut: false,
     draft: '',
+    /** 输入框里待发送的图片（已压缩的 data URI）。 */
+    draftImages: [] as string[],
     /** 对助手追问的回答，按问题 ID 存放。 */
     answers: {} as Record<string, string>,
   }),
@@ -24,10 +26,10 @@ export const useChatStore = defineStore('chat', {
     },
     async open(id: string) {
       this.current = await api<Conversation>(`/conversations/${id}`)
-      this.draft = ''; this.answers = {}
+      this.draft = ''; this.draftImages = []; this.answers = {}
     },
     startNew() {
-      this.current = null; this.draft = ''; this.answers = {}
+      this.current = null; this.draft = ''; this.draftImages = []; this.answers = {}
     },
     async stop() {
       if (!this.current) return

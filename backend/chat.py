@@ -32,11 +32,15 @@ from .indexing import INDEX_VERSION
 logger = logging.getLogger(__name__)
 
 
-def without_thinking(messages):
-    """思考过程（vLLM 的 message.reasoning）只在本次运行内使用，不写进对话历史。"""
-    kept = [replace(message, parts=[part for part in message.parts if not isinstance(part, ThinkingPart)])
-            if isinstance(message, ModelResponse) else message for message in messages]
-    return ModelMessagesTypeAdapter.dump_python(kept, mode="json")
+def saved_history(messages, keep_thinking):
+    """要写进数据库的对话历史。思考内容始终不展示给用户。
+
+    院内 vLLM（Qwen4 preserve_thinking）要求历史思考随后续请求回传，所以连同思考一起保存；
+    其他供应商的思考只在本次运行内使用，不写进历史。"""
+    if not keep_thinking:
+        messages = [replace(message, parts=[part for part in message.parts if not isinstance(part, ThinkingPart)])
+                    if isinstance(message, ModelResponse) else message for message in messages]
+    return ModelMessagesTypeAdapter.dump_python(messages, mode="json")
 
 
 async def owned(db, conversation_id, user_id):
@@ -82,7 +86,7 @@ class ChatService:
         self.instrumentation = instrumentation
         self.lifecycle_lock = asyncio.Lock()
 
-    async def reserve(self, user, conversation_id, prompt, answers):
+    async def reserve(self, user, conversation_id, prompt, answers, images=()):
         # 新事务内先条件更新，再读历史与校验；异常自动回滚占用状态。
         async with self.db.sessions.begin() as session:
             reserved = await session.execute(update(Conversation).where(
@@ -103,19 +107,21 @@ class ChatService:
             if conversation.model != self.settings.conversation_model:
                 raise HTTPException(409, "会话模型与配置不同，请新建会话")
             if conversation.pending:
-                if prompt or set(answers) != {item["id"] for item in conversation.pending}:
+                if prompt or images or set(answers) != {item["id"] for item in conversation.pending}:
                     raise HTTPException(422, "请回答当前全部问题后继续")
                 if not all(answer.strip() for answer in answers.values()):
                     raise HTTPException(422, "回答不能为空")
-            elif not prompt.strip() or answers:
+            elif not (prompt.strip() or images) or answers:
                 raise HTTPException(422, "请输入消息；当前没有待回答的工具问题")
+            if images and not self.settings.image_input:
+                raise HTTPException(422, "当前模型不支持图片提问")
             if not self.settings.model_ready:
                 raise HTTPException(503, "模型密钥尚未配置，资料库仍可使用")
         return conversation
 
-    async def start(self, user, conversation_id, prompt, answers):
+    async def start(self, user, conversation_id, prompt, answers, images=()):
         # 请求断开不能把已提交的占用遗留在任务登记之前。
-        startup = asyncio.create_task(self.launch(user, conversation_id, prompt, answers))
+        startup = asyncio.create_task(self.launch(user, conversation_id, prompt, answers, list(images)))
         try:
             task, queue = await asyncio.shield(startup)
         except asyncio.CancelledError:
@@ -125,13 +131,13 @@ class ChatService:
             raise
         return self.stream(task, queue)
 
-    async def launch(self, user, conversation_id, prompt, answers):
+    async def launch(self, user, conversation_id, prompt, answers, images):
         # 只串行化启动/停止的短过程，不在模型和工具运行期间持锁。
         async with self.lifecycle_lock:
-            conversation = await self.reserve(user, conversation_id, prompt, answers)
+            conversation = await self.reserve(user, conversation_id, prompt, answers, images)
             queue = asyncio.Queue()
             started = asyncio.Event()
-            coroutine = self.run(user, conversation, prompt, answers, queue, started)
+            coroutine = self.run(user, conversation, prompt, answers, images, queue, started)
             try:
                 task = asyncio.create_task(coroutine)
             except Exception:
@@ -168,10 +174,10 @@ class ChatService:
         finally:
             await self.cancel(task)
 
-    async def run(self, user, conversation, prompt, answers, queue, started):
+    async def run(self, user, conversation, prompt, answers, images, queue, started):
         try:
             started.set()
-            await self.generate(user, conversation, prompt, answers, queue)
+            await self.generate(user, conversation, prompt, answers, images, queue)
         except asyncio.CancelledError:
             await self.fail(conversation, "已停止生成，未完成内容未写入历史。", "interrupted")
             queue.put_nowait({"type": "error", "message": "已停止生成"})
@@ -183,7 +189,7 @@ class ChatService:
         finally:
             queue.put_nowait(None)
 
-    async def generate(self, user, conversation, prompt, answers, queue):
+    async def generate(self, user, conversation, prompt, answers, images, queue):
         transcript = deepcopy(conversation.transcript)
         # 生成时的模型、提示词和索引版本记在回答上，反馈时据此复现；上线前的旧回答没有这三项。
         assistant = {"role": "assistant", "text": "", "tools": [], "sources": [],
@@ -198,6 +204,9 @@ class ChatService:
                 f"{item['question']}：{answers[item['id']]}" for item in conversation.pending
             )
             transcript.append({"role": "user", "text": answer_text})
+        elif images:
+            # 界面按 identifier 从历史里取回图片显示，transcript 不存图片数据。
+            transcript.append({"role": "user", "text": prompt, "images": [image.identifier for image in images]})
         else:
             transcript.append({"role": "user", "text": prompt})
 
@@ -277,13 +286,15 @@ class ChatService:
         agent = self.agent_factory(self.settings, user.id, self.db)
         usage = RunUsage(requests=conversation.requests if answers else 0)
         history = ModelMessagesTypeAdapter.validate_python(conversation.history)
-        # 开场检索开启时，历史以待执行的检索调用结尾，运行先执行它再请求模型。
+        # 带图片时用户消息是“文字 + 图片”的多模态内容，按 OpenAI 格式以 base64 data URI 发送。
+        content = [prompt or "请根据图片回答。", *images] if images else prompt
+        # 开场检索开启时，历史以待执行的检索调用结尾，运行先执行它再请求模型；只有图片没有文字时不做开场检索。
         if answers:
             user_prompt, messages = None, history
-        elif self.settings.opening_search:
-            user_prompt, messages = None, [*history, *opening_search(prompt)]
+        elif self.settings.opening_search and prompt.strip():
+            user_prompt, messages = None, [*history, *opening_search(prompt, content)]
         else:
-            user_prompt, messages = prompt, history
+            user_prompt, messages = content, history
         result = await agent.run(
             user_prompt, message_history=messages,
             deferred_tool_results=DeferredToolResults(calls=answers) if answers else None,
@@ -304,10 +315,11 @@ class ChatService:
             assistant["text"] = result.output
         transcript.append(assistant)
         await self.save(conversation.id, {
-            "history": without_thinking(result.all_messages()), "transcript": transcript,
+            "history": saved_history(result.all_messages(), self.settings.keeps_thinking),
+            "transcript": transcript,
             "pending": pending, "status": "waiting" if pending else "idle", "error": "",
             "requests": usage.requests if pending else 0, "updated_at": now(),
-            "title": prompt[:30] if conversation.title == "新对话" else conversation.title,
+            "title": (prompt[:30] or "图片提问") if conversation.title == "新对话" else conversation.title,
         })
         queue.put_nowait({"type": "done"})
         logger.info("conversation=%s completed requests=%s", conversation.id, usage.requests)

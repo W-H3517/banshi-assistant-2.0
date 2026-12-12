@@ -172,6 +172,45 @@ class Chunk(Base):
     content: Mapped[str] = mapped_column(Text)
     vector: Mapped[bytes] = mapped_column(LargeBinary)
     detail: Mapped[dict] = mapped_column(JSON, deferred=True)
+    # 管理员标为不参与检索（ChunkMark.excluded 的副本，供检索直接过滤）；重建索引后按标记重新写入。
+    excluded: Mapped[bool] = mapped_column(default=False, server_default="0")
+
+
+class ChunkMark(Base):
+    """管理员对检索片段的标记：不参与检索（excluded）、有问题（problem）及说明。
+
+    片段 ID 在重建索引后会变，标记按“文档 + 正文指纹”锚定：重建后先找指纹相同的片段，
+    找不到再在同一页按文字相似度找；都找不到时 lost 为真、chunk_id 为空，等管理员复核。
+    content、ordinal、page 是最近一次挂上的片段快照。chunk_id 不设外键，重建时片段整体替换。
+    """
+
+    __tablename__ = "chunk_marks"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"), index=True)
+    chunk_id: Mapped[str | None] = mapped_column(index=True)
+    fingerprint: Mapped[str]
+    content: Mapped[str] = mapped_column(Text)
+    ordinal: Mapped[int]
+    page: Mapped[int]
+    excluded: Mapped[bool] = mapped_column(default=False)
+    problem: Mapped[bool] = mapped_column(default=False)
+    note: Mapped[str] = mapped_column(Text, default="")
+    lost: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[str] = mapped_column(default=now)
+    updated_at: Mapped[str] = mapped_column(default=now, index=True)
+    updated_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+
+
+class ChunkMarkEvent(Base):
+    """片段标记的操作记录。actor_id 为空表示重建索引时系统自动重挂或标为失效。"""
+
+    __tablename__ = "chunk_mark_events"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    mark_id: Mapped[str] = mapped_column(ForeignKey("chunk_marks.id"), index=True)
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str]
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = mapped_column(default=now)
 
 
 class Experience(Base):
@@ -266,12 +305,15 @@ class AnswerFeedback(Base):
     updated_at: Mapped[str] = mapped_column(default=now)
 
 
-# 后来加到 users 表的列及其补列定义（旧库启动时自动补上）。
-USER_COLUMNS = {
-    "must_change_password": "BOOLEAN NOT NULL DEFAULT 0",
-    "disabled": "BOOLEAN NOT NULL DEFAULT 0",
-    "created_at": "VARCHAR",
-    "last_login_at": "VARCHAR",
+# 后来加到已有表的列及其补列定义（旧库启动时自动补上）。
+ADDED_COLUMNS = {
+    "users": {
+        "must_change_password": "BOOLEAN NOT NULL DEFAULT 0",
+        "disabled": "BOOLEAN NOT NULL DEFAULT 0",
+        "created_at": "VARCHAR",
+        "last_login_at": "VARCHAR",
+    },
+    "index_chunks": {"excluded": "BOOLEAN NOT NULL DEFAULT 0"},
 }
 
 
@@ -298,10 +340,11 @@ class Database:
         async with self.engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
             # 旧库补列：create_all 不会给已有表加列。
-            columns = {row[1] for row in await connection.exec_driver_sql("PRAGMA table_info(users)")}
-            for name, ddl in USER_COLUMNS.items():
-                if name not in columns:
-                    await connection.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
+            for table, added in ADDED_COLUMNS.items():
+                columns = {row[1] for row in await connection.exec_driver_sql(f"PRAGMA table_info({table})")}
+                for name, ddl in added.items():
+                    if name not in columns:
+                        await connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     async def initialize(self):
         await self.create_tables()

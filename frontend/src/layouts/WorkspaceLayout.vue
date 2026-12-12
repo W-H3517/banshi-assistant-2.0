@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User } from '@element-plus/icons-vue'
+import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User, Flag } from '@element-plus/icons-vue'
 import type { Conversation } from '../api'
 import { guard } from '../feedback'
 import { clearSession, loadWorkspace } from '../session'
@@ -70,13 +70,16 @@ onMounted(() => guard(loadWorkspace))
         <button :class="{ on: route.name === 'mine' }" @click="router.push({ name: 'mine' })">
           <el-icon><Tickets /></el-icon>我的记录
         </button>
-        <button v-if="auth.isAdmin" :class="{ on: route.name === 'review' }" @click="router.push({ name: 'review' })">
+        <button v-if="auth.isStaff" :class="{ on: route.name === 'review' }" @click="router.push({ name: 'review' })">
           <el-icon><Finished /></el-icon>管理工作台
         </button>
-        <button v-if="auth.isAdmin" :class="{ on: route.name === 'feedback' }" @click="router.push({ name: 'feedback' })">
+        <button v-if="auth.isStaff" :class="{ on: route.name === 'feedback' }" @click="router.push({ name: 'feedback' })">
           <el-icon><ChatLineSquare /></el-icon>回答反馈
         </button>
-        <button v-if="auth.isAdmin" :class="{ on: route.name === 'users' }" @click="router.push({ name: 'users' })">
+        <button v-if="auth.isStaff" :class="{ on: route.name === 'chunk-marks' }" @click="router.push({ name: 'chunk-marks' })">
+          <el-icon><Flag /></el-icon>片段标记
+        </button>
+        <button v-if="auth.isSuper" :class="{ on: route.name === 'users' }" @click="router.push({ name: 'users' })">
           <el-icon><User /></el-icon>用户管理
         </button>
       </nav>
@@ -94,7 +97,7 @@ onMounted(() => guard(loadWorkspace))
       </div>
       <div class="user-bar">
         <div class="avatar">{{ auth.user.name.slice(-1) }}</div>
-        <div><strong>{{ auth.user.name }}</strong><small>{{ auth.isAdmin ? '管理员' : '普通员工' }}</small></div>
+        <div><strong>{{ auth.user.name }}</strong><small>{{ auth.roleText }}</small></div>
         <el-button text :icon="Key" aria-label="修改密码" title="修改密码" @click="router.push({ name: 'password', query: { redirect: route.fullPath } })" />
         <el-button text :icon="SwitchButton" aria-label="退出登录" title="退出登录" @click="guard(logout)" />
       </div>

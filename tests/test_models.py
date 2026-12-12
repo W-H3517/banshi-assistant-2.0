@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -81,7 +82,8 @@ async def test_ollama_tool_roundtrip_uses_local_endpoint_without_thinking():
 
 
 def test_vllm_config_reads_key_and_endpoint(monkeypatch):
-    for name in ["MODEL_PROVIDER", "VLLM_API_KEY", "VLLM_MODEL", "VLLM_BASE_URL", "VLLM_CA_CERT", "VLLM_REASONING_EFFORT"]:
+    for name in ["MODEL_PROVIDER", "VLLM_API_KEY", "VLLM_MODEL", "VLLM_BASE_URL", "VLLM_CA_CERT", "VLLM_PROXY",
+                 "VLLM_REASONING_EFFORT"]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("backend.config.dotenv_values", lambda *args, **kwargs: {
         "MODEL_PROVIDER": "vllm", "DEEPSEEK_API_KEY": "deepseek-test"})
@@ -89,17 +91,23 @@ def test_vllm_config_reads_key_and_endpoint(monkeypatch):
     assert settings.api_key == "" and not settings.model_ready
     assert settings.conversation_model == "vllm:qwen"
     assert settings.vllm_base_url == "https://10.8.58.66:8000/v1"
-    assert settings.vllm_ca_cert is None and settings.vllm_reasoning_effort is None
+    assert settings.vllm_ca_cert is None and settings.vllm_reasoning_effort is None and settings.vllm_proxy is None
     assert "extra_body" not in model_settings(settings, "user")
     monkeypatch.setenv("VLLM_API_KEY", "vllm-test")
     monkeypatch.setenv("VLLM_BASE_URL", "https://127.0.0.1:8000/v1")
     monkeypatch.setenv("VLLM_CA_CERT", "certs/vllm-ca.crt")
     monkeypatch.setenv("VLLM_REASONING_EFFORT", "high")
+    monkeypatch.setenv("VLLM_PROXY", "socks5h://127.0.0.1:10800")
     settings = Settings.load()
+    assert settings.vllm_proxy == "socks5h://127.0.0.1:10800"
     assert settings.api_key == "vllm-test" and settings.model_ready
     assert settings.vllm_base_url == "https://127.0.0.1:8000/v1"
     assert settings.vllm_ca_cert == ROOT / "certs/vllm-ca.crt"
     assert model_settings(settings, "user")["extra_body"] == {"chat_template_kwargs": {"reasoning_effort": "high"}}
+    monkeypatch.setenv("VLLM_PROXY", "127.0.0.1:10800")
+    with pytest.raises(ValueError, match="VLLM_PROXY"):
+        Settings.load()
+    monkeypatch.setenv("VLLM_PROXY", "")
     monkeypatch.setenv("VLLM_REASONING_EFFORT", "medium")
     with pytest.raises(ValueError, match="VLLM_REASONING_EFFORT"):
         Settings.load()
@@ -113,6 +121,34 @@ def test_vllm_client_trusts_only_given_ca_with_long_read_and_connect_retries(tmp
     assert client._transport._pool._keepalive_expiry < 75
     with pytest.raises(FileNotFoundError):
         vllm_http_client(tmp_path / "missing.crt")
+
+
+async def test_vllm_proxy_routes_model_requests_through_socks5h():
+    """VLLM_PROXY 生效时模型请求经 SOCKS5 握手转发到目标地址；未设置时不经代理。"""
+    targets = []
+
+    async def socks(reader, writer):
+        await reader.readexactly(3)  # 版本 + 1 种认证方式
+        writer.write(b"\x05\x00")
+        header = await reader.readexactly(4)
+        size = {1: 4, 4: 16}.get(header[3]) or (await reader.readexactly(1))[0]
+        address = await reader.readexactly(size)
+        port = int.from_bytes(await reader.readexactly(2), "big")
+        targets.append((".".join(map(str, address)) if header[3] == 1 else address.decode(), port))
+        writer.write(b"\x05\x00\x00\x01" + bytes(6))
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(socks, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        settings = Settings(provider="vllm", api_key="k", vllm_proxy=f"socks5h://127.0.0.1:{port}")
+        client = vllm_http_client(settings.vllm_ca_cert, settings.vllm_proxy)
+        assert client is not vllm_http_client(None) and client.timeout == VLLM_TIMEOUT
+        response = await client.get("http://10.8.58.66:8000/v1/models")
+    assert response.text == "ok" and targets == [("10.8.58.66", 8000)]
 
 
 async def test_vllm_tool_roundtrip_sends_bearer_and_uses_server_default_thinking():

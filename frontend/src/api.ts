@@ -19,7 +19,8 @@ export interface Tool {
   }
 }
 /** note 只在生成中出现：模型开始调用工具时，已说的话从正文移到这里，工具步骤到达后再挂到该步上。 */
-export interface Message { role: string; text: string; tools?: Tool[]; sources?: Source[]; note?: string }
+/** images：提问附带的图片，保存后是图片 ID，刚发送尚未保存时是本地 data URI。 */
+export interface Message { role: string; text: string; tools?: Tool[]; sources?: Source[]; note?: string; images?: string[] }
 export interface Question { id: string; question: string; options?: string[] | null }
 /** feedback：本人对各条回答的赞踩，键是回答在 transcript 中的位置；会话列表接口不带。 */
 export interface Conversation {

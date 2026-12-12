@@ -1,8 +1,10 @@
-"""用户管理（仅管理员）：账号列表、新建与批量导入、改姓名和角色、停用启用、重置密码、强制下线。
+"""用户管理（仅高级管理员）：账号列表、新建与批量导入、改姓名、授予或撤销管理员、停用启用、
+重置密码、强制下线。
 
 账号不提供删除：聊天、经验、反馈都关联账号，停用即可，历史记录保留。
-管理员设置的密码都是初始密码，员工首次登录须改成自己的。
-保护规则：不能停用或降级自己；至少保留一个启用中的管理员。每次操作记入 user_events。
+网页上设置的密码都是初始密码，员工首次登录须改成自己的。
+保护规则：网页上只能在普通员工和管理员之间切换；高级管理员的授予、撤销、停用和重置密码
+只能用 scripts/set_password.py 在后台操作，网页上只能改其姓名、强制下线。每次操作记入 user_events。
 """
 
 import asyncio
@@ -15,20 +17,24 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import aliased
 
-from .auth import current_user, password_problem
+from .auth import ROLES, current_user, password_problem
 from .db import Login, User, UserEvent, password_hash
 
 router = APIRouter(prefix="/api/admin")
 UserDep = Annotated[User, Depends(current_user)]
 USERNAME = re.compile(r"[A-Za-z0-9_.\-]{2,40}")
-ROLES = {"admin": "管理员", "employee": "普通员工"}
 MAX_IMPORT = 200
 EVENT_PAGE = 100
 
 
 def admin_only(user: User):
     if user.role != "admin":
-        raise HTTPException(403, "仅管理员可以管理用户")
+        raise HTTPException(403, "仅高级管理员可以管理用户")
+
+
+def not_super(row: User):
+    if row.role == "admin":
+        raise HTTPException(422, "高级管理员只能通过后台脚本设置")
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
@@ -38,7 +44,7 @@ Username = Annotated[str, StringConstraints(strip_whitespace=True, max_length=40
 class NewUser(BaseModel):
     username: Username
     name: Name
-    role: Literal["admin", "employee"] = "employee"
+    role: Literal["manager", "employee"] = "employee"
     password: str = Field(max_length=200)
 
 
@@ -56,7 +62,7 @@ class ImportBody(BaseModel):
 
 class UserChange(BaseModel):
     name: Name | None = None
-    role: Literal["admin", "employee"] | None = None
+    role: Literal["manager", "employee"] | None = None
     disabled: bool | None = None
 
 
@@ -81,11 +87,6 @@ def check_new(username, password, taken):
 
 async def taken_usernames(session):
     return {name.lower() for name in await session.scalars(select(User.username))}
-
-
-async def other_active_admins(session, user_id):
-    return await session.scalar(select(func.count()).select_from(User).where(
-        User.role == "admin", User.disabled.is_(False), User.id != user_id))
 
 
 @router.get("/users")
@@ -151,12 +152,9 @@ async def update_user(user_id: str, body: UserChange, request: Request, user: Us
         if body.name is not None and body.name != row.name:
             events.append(("rename", f"{row.name} → {body.name}"))
             row.name = body.name
-        losing_admin = (body.role == "employee" and row.role == "admin") or (
-            body.disabled and not row.disabled and row.role == "admin")
-        if row.id == user.id and (losing_admin or body.disabled):
-            raise HTTPException(422, "不能停用或降级自己的账号")
-        if losing_admin and not await other_active_admins(session, row.id):
-            raise HTTPException(422, "至少要保留一个启用中的管理员")
+        if (body.role is not None and body.role != row.role) or (
+                body.disabled is not None and body.disabled != row.disabled):
+            not_super(row)
         if body.role is not None and body.role != row.role:
             events.append(("role", f"{ROLES[row.role]} → {ROLES[body.role]}"))
             row.role = body.role
@@ -173,12 +171,13 @@ async def update_user(user_id: str, body: UserChange, request: Request, user: Us
 
 @router.post("/users/{user_id}/password")
 async def reset_password(user_id: str, body: PasswordReset, request: Request, user: UserDep):
-    """管理员重置密码：设为初始密码、须首登修改，并让该账号所有登录失效。"""
+    """重置密码：设为初始密码、须首登修改，并让该账号所有登录失效。"""
     admin_only(user)
     async with request.app.state.db.sessions() as session:
         row = await session.get(User, user_id)
         if row is None:
             raise HTTPException(404, "账号不存在")
+        not_super(row)
         if problem := password_problem(row.username, body.password):
             raise HTTPException(422, problem)
         row.password = await asyncio.to_thread(password_hash, body.password)

@@ -15,6 +15,11 @@ from sqlalchemy import select
 
 from .db import DEMO_PASSWORD, Login, User
 
+# 角色：admin 为高级管理员（沿用原 admin 取值，旧库无需迁移），只能用 scripts/set_password.py 授予或撤销；
+# manager 为管理员，管理制度库、审核经验、查看回答反馈，由高级管理员在网页上授予；employee 为普通员工。
+ROLES = {"admin": "高级管理员", "manager": "管理员", "employee": "普通员工"}
+STAFF_ROLES = {"admin", "manager"}
+
 COOKIE = "banshi_session"
 SESSION_SECONDS = 7 * 86400
 RENEW_AFTER = 86400
@@ -70,6 +75,16 @@ async def current_user(request: Request):
     if user.must_change_password:
         raise HTTPException(403, "请先修改初始密码")
     return user
+
+
+def is_staff(user: User):
+    """管理员或高级管理员：可进管理工作台（制度库、经验审核、回答反馈）。"""
+    return user.role in STAFF_ROLES
+
+
+def require_staff(user: User, action: str):
+    if not is_staff(user):
+        raise HTTPException(403, f"仅管理员可以{action}")
 
 
 def public_user(user: User):
