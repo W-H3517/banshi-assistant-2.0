@@ -1,4 +1,5 @@
-"""制度批量上传：先登记清单，浏览器再逐份上传，后台逐份解析入库。
+"""制度批量上传：先登记清单，浏览器再逐份上传，后台逐份解析入库
+（PARSE_WORKERS 大于 1 时同时解析多份）。
 
 批次和每份的状态存在数据库里；收到的原文件暂存在 data/app/uploads/，入库后删除。
 服务重启后，已收到但没解析完的文件继续解析，还没收到的记为上传中断。
@@ -76,7 +77,7 @@ class UploadQueue:
         self.files = data_dir / "uploads"
         self.files.mkdir(parents=True, exist_ok=True)
         self.pending = asyncio.Queue()
-        self.worker = None
+        self.workers = []
 
     def file(self, item_id):
         return self.files / f"{item_id}.pdf"
@@ -94,11 +95,13 @@ class UploadQueue:
             queued = list(queued)
         for item_id in queued:
             self.pending.put_nowait(item_id)
-        self.worker = asyncio.create_task(self.run())
+        # 与同时解析份数相同的取件任务；默认一个，按先后逐份解析。
+        self.workers = [asyncio.create_task(self.run()) for _ in range(self.knowledge.parse_workers)]
 
     async def close(self):
-        self.worker.cancel()
-        await asyncio.gather(self.worker, return_exceptions=True)
+        for worker in self.workers:
+            worker.cancel()
+        await asyncio.gather(*self.workers, return_exceptions=True)
 
     async def create(self, user_id, folder_id, paths):
         """登记清单并按相对路径在 folder_id 下建好目录（同名合并）；之后逐份上传文件。"""
