@@ -36,10 +36,10 @@ def local_model_path(cache_dir, *, download=False):
 
 
 class LocalEmbeddings:
-    def __init__(self, cache_dir, *, download=False):
+    def __init__(self, cache_dir, *, download=False, threads=2):
         model_path = local_model_path(cache_dir, download=download)
         self.model = TextEmbedding(
-            model_name=MODEL_NAME, cache_dir=str(cache_dir), threads=2,
+            model_name=MODEL_NAME, cache_dir=str(cache_dir), threads=threads,
             specific_model_path=model_path, local_files_only=True,
         )
         # 独立 tokenizer 保留完整 offsets，不修改 FastEmbed 推理时的 tokenizer。

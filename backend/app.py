@@ -133,6 +133,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
             finally:
                 await app.state.uploads.close()
                 await app.state.chat.close()
+                db.knowledge.close()
         finally:
             await db.engine.dispose()
             logs.close()

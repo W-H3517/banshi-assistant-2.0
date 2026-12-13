@@ -129,7 +129,7 @@ class Library:
         """
         digest = hashlib.sha256(raw).hexdigest()
         await self.check_new(digest, folder_id)
-        async with self.parse_lock:
+        async with self.parse_slots:
             title, snapshot, vectors = await self.prepare(filename, raw)
         document = new_document(title, filename, raw, snapshot, user_id, folder_id)
         async with self.upload_lock:

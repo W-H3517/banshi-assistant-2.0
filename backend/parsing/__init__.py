@@ -9,7 +9,8 @@ __all__ = ["MAX_FILE_BYTES", "MAX_PAGES", "InvalidPDF", "parse_pdf"]
 
 
 def parse_pdf(raw, ocr=None, max_pages=MAX_PAGES):
-    pages = extract_pages(raw, ocr, max_pages)
+    """ocr 为本进程的 LocalOCR 或多进程的 ParsePool；None 时只解析文字页，遇到扫描页报错。"""
+    pages = ocr.extract_pages(raw, max_pages) if ocr else extract_pages(raw, None, max_pages)
     parsed = assemble_document(pages, classify_layout(pages))
     parsed["tables"] = build_tables(parsed["sections"])
     return parsed
