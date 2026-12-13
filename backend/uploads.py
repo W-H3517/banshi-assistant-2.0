@@ -203,10 +203,12 @@ class UploadQueue:
         while True:
             item_id = await self.pending.get()
             async with self.db.sessions.begin() as session:
-                item = await session.get(UploadItem, item_id)
-                if item is None or item.status != "queued":
+                # 一条带状态条件的更新领取：同一份被重复排队时，只有改到这一行的取件任务继续。
+                claimed = await session.execute(update(UploadItem).where(
+                    UploadItem.id == item_id, UploadItem.status == "queued").values(status="parsing"))
+                if claimed.rowcount != 1:
                     continue
-                item.status = "parsing"
+                item = await session.get(UploadItem, item_id)
                 user_id = (await session.get(UploadBatch, item.batch_id)).user_id
                 path, folder_id = item.path, item.folder_id
             try:

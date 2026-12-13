@@ -1,6 +1,7 @@
 """多进程解析（PARSE_WORKERS > 1）：结果须与本进程逐页解析完全相同。"""
 
 import json
+from concurrent.futures.process import BrokenProcessPool
 from io import BytesIO
 from pathlib import Path
 
@@ -60,6 +61,20 @@ def test_pool_matches_serial_for_text_and_scanned_pages(pool):
     assert same(result, parse_pdf(scanned, serial))
 
 
+def test_pool_replaced_after_worker_dies(pool):
+    text = (FIXTURES / "travel.pdf").read_bytes()
+    expected = parse_pdf(text, pool)
+    broken = pool.executor
+    for process in list(broken._processes.values()):
+        process.kill()
+        process.join()
+    # 这一份照常报错；池已换新，下一份（含重试）正常解析。
+    with pytest.raises(BrokenProcessPool):
+        parse_pdf(text, pool)
+    assert pool.executor is not broken
+    assert same(parse_pdf(text, pool), expected)
+
+
 def test_pool_reports_invalid_pdf_like_serial(pool):
     with pytest.raises(InvalidPDF, match="不是有效的 PDF"):
         parse_pdf(b"not a pdf", pool)
@@ -92,6 +107,8 @@ def test_batch_upload_parses_several_files_at_once(tmp_path):
         url = f"/api/document-batches/{batch['id']}/items/"
         for item, raw in zip(batch["items"], files.values(), strict=True):
             assert client.put(url + item["id"], files={"file": ("x.pdf", raw)}).status_code == 200
+            # 同一份重复排队（如两人同时重试）：只有一个取件任务领到，不会重复解析成“已在库中”。
+            client.app.state.uploads.pending.put_nowait(item["id"])
         wait_uploads(client)
         result = client.get(f"/api/document-batches/{batch['id']}").json()
         assert [item["status"] for item in result["items"]] == ["done"] * 4
