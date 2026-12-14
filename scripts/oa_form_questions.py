@@ -5,7 +5,8 @@
     uv run --locked python scripts/oa_form_questions.py <表单文件夹> [--dry-run] [--mode auto|text|image]
 
 表单文件夹下按分类建子文件夹（人事审批、办公室管理、财务管理……），每个子文件夹里放该类表单 PDF；
-子文件夹名即“分类”，文件名（去掉 .pdf）即“相关表单”。
+子文件夹名即“分类”（PDF 直接放在表单文件夹下时分类留空）；“相关表单”取模型从表单内容识别出的名称，
+文件名只记在明细页，不提供给模型。
 
 读取方式（--mode）：
     auto   每页都有文字层就抽文字（含表格），否则把页面渲染成图片发给模型（默认）
@@ -49,28 +50,39 @@ MAX_IMAGES = 5
 MAX_EDGE = 2048
 MIN_PAGE_CHARS = 20  # 一页抽出的非空白字符少于此数，视为扫描页
 MAX_TEXT_CHARS = 12000  # 文字层太长时截断，表单通常远少于此
-PROMPT_VERSION = "v1"  # 改了提示词就改版本号，旧缓存自动失效
+PROMPT_VERSION = "v2"  # 改了提示词就改版本号，旧缓存自动失效
 
 SYSTEM = """你是单位办公室的老员工，熟悉 OA 里各类审批表单。用户会给你一张 OA 表单（文字或图片），
 请只依据表单上能看到的内容作答，看不到的不要编。"""
 
-TASK = """这是 OA「{category}」类下的表单，文件名为「{name}」。{note}
+TASK = """这是一张 OA 表单{category}。{note}
+
+注意：表单是空白模板，里面常有占位符，例如“XXX”“××××”“202X年X月”“[项目名称]”“请输入……”“例：……”、
+下划线或空白的待填栏、示范填写的样例数据。这些是给填表人看的提示或待填内容，不是真实信息：
+理解表单时要分辨出来，不要把样例当成规定，也不要照抄进问题；标题里带占位符的（如“XX项目结题申请表”），
+表单名称按它代表的一类表单来写（如“项目结题申请表”）。
 
 请输出一个 JSON 对象（不要输出其他内容），字段如下：
 {{
-  "表单标题": "表单上印的标题，看不到就写空字符串",
+  "表单名称": "这张表单的规范名称，以表单上印的标题为准，去掉占位符；表单上没有标题就按内容概括一个",
+  "表单标题原文": "表单上印的标题原样照抄（含占位符），看不到就写空字符串",
   "看到的主要栏目": ["表单上的主要填写栏目，按出现顺序，最多 15 个，原样照抄"],
   "用途": "什么情况下要用这张表单，一两句话",
   "审批环节": ["表单上看得出的审批/签字环节，按先后顺序，例如 部门负责人意见、分管领导审批；表单上没有就给空列表"],
   "可能的负责部门": "最可能受理或归口管理这张表单的部门，一个即可；判断不了写空字符串",
   "问题": ["3 到 5 个同事可能会问的问题"],
-  "看不清或不确定": "看不清的地方、与文件名对不上的地方，没有就写空字符串"
+  "看不清或不确定": "看不清的地方、拿不准是不是占位符的地方，没有就写空字符串"
 }}
 
 “问题”的要求：
-1. 第一个问题必须是问“什么情况下要用这张表”，换成同事平时的口语问法，可以不点出表单名，比如“出差回来报销要填哪张表？”；
-2. 其余问题围绕填写要求、审批流程和时限、需要的附件、和相近表单的区别、特殊情况怎么办；
-3. 用同事的口吻，一句话一个问题，不要带答案。"""
+1. 这些问题会脱离表单单独拿去问办事助手，所以每个问题都要能独立看懂：不要用“这张表”“这个表”“该表单”指代，
+   要说出具体的事情或表单名；
+2. 第一个问题从同事手头的具体事情出发，问该填哪张表或走什么流程，用同事平时的口语，
+   例如“市场化项目做完了要办结题，填哪张表？”；
+3. 其余问题要贴合这张表单特有的栏目、审批环节和适用情形来问，例如某个专门栏目怎么填、某个审批环节为什么要过、
+   和名称相近的表单怎么区分；不要问“哪几栏必填”“要附什么材料”“多久能批”这种换一张表也成立的通用问题，
+   除非表单上确实有对应的专门要求；
+4. 用同事的口吻，一句话一个问题，不要带答案。"""
 
 
 def page_texts(path):
@@ -129,8 +141,8 @@ def parse_json(content):
     return data
 
 
-async def ask_model(client, settings, category, name, text, images, note):
-    content = [{"type": "text", "text": TASK.format(category=category, name=name, note=note)
+async def ask_model(client, settings, category, text, images, note):
+    content = [{"type": "text", "text": TASK.format(category=f"，属于 OA「{category}」类" if category else "", note=note)
                 + (f"\n\n{text}" if text else "")}]
     content += [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64encode(image).decode()}}
                 for image in images]
@@ -150,7 +162,7 @@ def cache_path(path, mode):
 
 async def process(form, args, client, settings, limit, position, total):
     category, path = form
-    name = path.stem
+    name = path.name
     target = cache_path(path, args.mode)
     if target.exists() and not args.force:
         cached = json.loads(target.read_text(encoding="utf-8"))
@@ -158,14 +170,14 @@ async def process(form, args, client, settings, limit, position, total):
             return cached
     async with limit:
         started = time.perf_counter()
-        record = {"分类": category, "相关表单": name, "文件": str(path), "读取方式": "", "页数": 0}
+        record = {"分类": category, "文件名": name, "文件": str(path), "读取方式": "", "页数": 0}
         try:
             kind, pages, text, images, note = await asyncio.to_thread(read_form, path, args.mode)
             record.update(读取方式=kind, 页数=pages, 发送图片数=len(images), 发送文字字数=len(text))
             if args.mode == "text" and not text.strip():
                 raise ValueError("没有文字层，--mode text 读不到内容")
             for attempt in (1, 2):  # JSON 不合格时重问一次
-                content, finish, usage = await ask_model(client, settings, category, name, text, images, note)
+                content, finish, usage = await ask_model(client, settings, category, text, images, note)
                 record.update(输入token=usage.prompt_tokens, 输出token=usage.completion_tokens)
                 try:
                     record["结果"] = parse_json(content)
@@ -178,10 +190,16 @@ async def process(form, args, client, settings, limit, position, total):
             record["错误"] = f"{type(error).__name__}: {error}"
         record["用时秒"] = round(time.perf_counter() - started, 1)
         target.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
-        status = "失败 · " + record["错误"][:120] if record["错误"] else f"{len(record['结果']['问题'])} 个问题"
-        print(f"[{position}/{total}] {category}/{name}（{record['读取方式']}，{record['用时秒']} 秒）{status}",
+        status = ("失败 · " + record["错误"][:120] if record["错误"]
+                  else f"{form_name(record)}，{len(record['结果']['问题'])} 个问题")
+        print(f"[{position}/{total}] {category or '未分类'}/{name}（{record['读取方式']}，{record['用时秒']} 秒）{status}",
               flush=True)
         return record
+
+
+def form_name(record):
+    """问题清单里的“相关表单”：模型识别出的名称；没识别出时退回文件名并标注。"""
+    return (record.get("结果") or {}).get("表单名称") or f"（未识别）{Path(record['文件名']).stem}"
 
 
 HEADER_FILL = PatternFill("solid", fgColor="DDEBF7")
@@ -217,7 +235,7 @@ def write_excel(records, target):
         result = record["结果"]
         for question in result["问题"]:
             number += 1
-            rows.append([number, record["分类"], record["相关表单"], question, "", "",
+            rows.append([number, record["分类"], form_name(record), question, "", "",
                          result.get("可能的负责部门", ""), ""])
     write_sheet(questions, ["序号", "分类", "相关表单", "问题", "答案要点", "备注/答案提供人", "可能的负责部门",
                             "模型是否读对"], [6, 12, 30, 48, 36, 16, 16, 12], rows, "H")
@@ -226,21 +244,21 @@ def write_excel(records, target):
     rows = []
     for index, record in enumerate(records, 1):
         result = record.get("结果") or {}
-        rows.append([index, record["分类"], record["相关表单"], record["读取方式"], record["页数"],
-                     result.get("表单标题", ""), "、".join(result.get("看到的主要栏目", [])),
+        rows.append([index, record["分类"], record["文件名"], form_name(record) if result else "",
+                     record["读取方式"], record["页数"], result.get("表单标题原文", ""), "、".join(result.get("看到的主要栏目", [])),
                      result.get("用途", ""), " → ".join(result.get("审批环节", [])),
                      result.get("可能的负责部门", ""), result.get("看不清或不确定", ""), record["错误"],
                      record.get("用时秒", ""), record.get("输入token", ""), record.get("输出token", ""), ""])
-    write_sheet(detail, ["序号", "分类", "相关表单", "读取方式", "页数", "模型读到的标题", "模型读到的主要栏目",
+    write_sheet(detail, ["序号", "分类", "文件名", "识别出的表单名称", "读取方式", "页数", "表单标题原文", "模型读到的主要栏目",
                          "用途（什么情况下用）", "审批环节", "可能的负责部门", "看不清或不确定", "错误",
                          "用时（秒）", "输入 token", "输出 token", "模型是否读对"],
-                [6, 12, 30, 12, 6, 26, 50, 40, 40, 16, 30, 30, 9, 10, 10, 12], rows, "P")
+                [6, 12, 16, 28, 12, 6, 28, 50, 40, 40, 16, 30, 30, 9, 10, 10, 12], rows, "Q")
     target.parent.mkdir(parents=True, exist_ok=True)
     book.save(target)
 
 
 def find_forms(folder):
-    forms = sorted((path.parent.name, path) for path in folder.rglob("*")
+    forms = sorted(("" if path.parent == folder else path.parent.name, path) for path in folder.rglob("*")
                    if path.is_file() and path.suffix.lower() == ".pdf")
     others = sorted(path.relative_to(folder) for path in folder.rglob("*")
                     if path.is_file() and path.suffix.lower() != ".pdf")
@@ -263,14 +281,14 @@ async def main():
     counts = {}
     for category, _ in forms:
         counts[category] = counts.get(category, 0) + 1
-    print(f"共 {len(forms)} 张 PDF：" + "，".join(f"{c} {n}" for c, n in counts.items()))
+    print(f"共 {len(forms)} 张 PDF：" + "，".join(f"{c or '未分类'} {n}" for c, n in counts.items()))
     if others:
         print(f"跳过非 PDF 文件 {len(others)} 个：" + "，".join(map(str, others[:10])) + ("……" if len(others) > 10 else ""))
 
     if args.dry_run:
         for category, path in forms:
             kind, pages, text, images, _ = read_form(path, args.mode)
-            print(f"  {category}/{path.stem}：{pages} 页，{kind}"
+            print(f"  {category or '未分类'}/{path.name}：{pages} 页，{kind}"
                   + (f"，文字 {len(text)} 字" if text else f"，{len(images)} 张图"))
         return 0
 
