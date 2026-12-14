@@ -2,16 +2,16 @@
 结果写成 Excel（问题清单 + 表单读取明细），兼作“模型能否读懂表单 PDF”的测试。
 
 用法（项目根目录，本机运行；表单内容只在本机处理）：
-    uv run --locked python scripts/oa_form_questions.py <表单文件夹> [--dry-run] [--mode auto|text|image]
+    uv run --locked python scripts/oa_form_questions.py <表单文件夹> [--dry-run] [--mode image|text]
 
 表单文件夹下按分类建子文件夹（人事审批、办公室管理、财务管理……），每个子文件夹里放该类表单 PDF；
 子文件夹名即“分类”（PDF 直接放在表单文件夹下时分类留空）；“相关表单”取模型从表单内容识别出的名称，
 文件名只记在明细页，不提供给模型。
 
 读取方式（--mode）：
-    auto   每页都有文字层就抽文字（含表格），否则把页面渲染成图片发给模型（默认）
-    text   只抽文字；扫描件会抽不到内容
-    image  一律渲染成图片，可对有文字层的表单单独测“看图读表”
+    image  一律把页面渲染成图片发给模型，不附文字（默认）。OA 打印出的表单 PDF 文字层往往只有浏览器页眉，
+           正文标题和栏目抽不出来，所以不按文字层判断
+    text   只抽文字层（含表格），用来和图片对比测试；扫描件会抽不到内容
 图片只用 CPU 渲染，每张表单最多发前 5 页（服务端每请求上限 5 张），长边 2048 像素。
 
 每张表单的模型结果缓存在 data/eval/oa-forms/cache/，重跑只补没做完或失败的表单（--force 全部重做）；
@@ -48,9 +48,8 @@ OUT_DIR = ROOT / "data/eval/oa-forms"
 CACHE_DIR = OUT_DIR / "cache"
 MAX_IMAGES = 5
 MAX_EDGE = 2048
-MIN_PAGE_CHARS = 20  # 一页抽出的非空白字符少于此数，视为扫描页
 MAX_TEXT_CHARS = 12000  # 文字层太长时截断，表单通常远少于此
-PROMPT_VERSION = "v2"  # 改了提示词就改版本号，旧缓存自动失效
+PROMPT_VERSION = "v3"  # 改了提示词就改版本号，旧缓存自动失效
 
 SYSTEM = """你是单位办公室的老员工，熟悉 OA 里各类审批表单。用户会给你一张 OA 表单（文字或图片），
 请只依据表单上能看到的内容作答，看不到的不要编。"""
@@ -71,8 +70,13 @@ TASK = """这是一张 OA 表单{category}。{note}
   "审批环节": ["表单上看得出的审批/签字环节，按先后顺序，例如 部门负责人意见、分管领导审批；表单上没有就给空列表"],
   "可能的负责部门": "最可能受理或归口管理这张表单的部门，一个即可；判断不了写空字符串",
   "问题": ["3 到 5 个同事可能会问的问题"],
-  "看不清或不确定": "看不清的地方、拿不准是不是占位符的地方，没有就写空字符串"
+  "看不清或不确定": "看不清的地方、拿不准是不是占位符的地方，没有就写空字符串",
+  "无法识别原因": "认得出是什么表单就写空字符串"
 }}
+
+如果看不出这是什么表单（比如只看到空表格，没有标题也没有能说明用途的栏目），不要硬编：
+“表单名称”写空字符串，“问题”给空列表，在“无法识别原因”里说明看到了什么。
+任何情况下都不要提关于 PDF、文件本身或 OA 系统操作的问题（如“打开看不到标题怎么办”“文字复制不出来”）。
 
 “问题”的要求：
 1. 这些问题会脱离表单单独拿去问办事助手，所以每个问题都要能独立看懂：不要用“这张表”“这个表”“该表单”指代，
@@ -117,18 +121,17 @@ def render_pages(path, count):
 
 def read_form(path, mode):
     """返回 (读取方式, 页数, 文字, 图片列表, 说明)。"""
-    texts = page_texts(path)
-    pages = len(texts)
-    has_text = all(len(re.sub(r"\s", "", text)) >= MIN_PAGE_CHARS for text in texts)
-    use_text = mode == "text" or (mode == "auto" and has_text)
-    if use_text:
+    if mode == "text":
+        texts = page_texts(path)
         text = "\n\n".join(f"—— 第 {i} 页 ——\n{t}" for i, t in enumerate(texts, 1))
         note = "以下是从 PDF 文字层抽出的内容。" + ("（内容过长，已截断）" if len(text) > MAX_TEXT_CHARS else "")
-        return "文字层", pages, text[:MAX_TEXT_CHARS], [], note
+        return "文字层", len(texts), text[:MAX_TEXT_CHARS], [], note
+    pdf = pdfium.PdfDocument(path)
+    pages = len(pdf)
+    pdf.close()
     count = min(pages, MAX_IMAGES)
     note = f"以下是表单的页面图片（共 {pages} 页" + (f"，只附前 {count} 页）。" if pages > count else "）。")
-    kind = "图片" if has_text else "图片（扫描件）"
-    return kind, pages, "", render_pages(path, count), note
+    return "图片", pages, "", render_pages(path, count), note
 
 
 def parse_json(content):
@@ -136,8 +139,9 @@ def parse_json(content):
     if not match:
         raise ValueError("回复里没有 JSON")
     data = json.loads(match.group(0))
-    if not isinstance(data.get("问题"), list) or not data["问题"]:
-        raise ValueError("JSON 里没有问题列表")
+    questions = data.get("问题")
+    if not isinstance(questions, list) or not (questions or data.get("无法识别原因")):
+        raise ValueError("JSON 里既没有问题列表，也没有说明无法识别的原因")
     return data
 
 
@@ -190,8 +194,12 @@ async def process(form, args, client, settings, limit, position, total):
             record["错误"] = f"{type(error).__name__}: {error}"
         record["用时秒"] = round(time.perf_counter() - started, 1)
         target.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
-        status = ("失败 · " + record["错误"][:120] if record["错误"]
-                  else f"{form_name(record)}，{len(record['结果']['问题'])} 个问题")
+        if record["错误"]:
+            status = "失败 · " + record["错误"][:120]
+        elif record["结果"].get("无法识别原因"):
+            status = "未识别 · " + record["结果"]["无法识别原因"][:120]
+        else:
+            status = f"{form_name(record)}，{len(record['结果']['问题'])} 个问题"
         print(f"[{position}/{total}] {category or '未分类'}/{name}（{record['读取方式']}，{record['用时秒']} 秒）{status}",
               flush=True)
         return record
@@ -247,12 +255,12 @@ def write_excel(records, target):
         rows.append([index, record["分类"], record["文件名"], form_name(record) if result else "",
                      record["读取方式"], record["页数"], result.get("表单标题原文", ""), "、".join(result.get("看到的主要栏目", [])),
                      result.get("用途", ""), " → ".join(result.get("审批环节", [])),
-                     result.get("可能的负责部门", ""), result.get("看不清或不确定", ""), record["错误"],
+                     result.get("可能的负责部门", ""), result.get("看不清或不确定", ""), result.get("无法识别原因", ""), record["错误"],
                      record.get("用时秒", ""), record.get("输入token", ""), record.get("输出token", ""), ""])
     write_sheet(detail, ["序号", "分类", "文件名", "识别出的表单名称", "读取方式", "页数", "表单标题原文", "模型读到的主要栏目",
-                         "用途（什么情况下用）", "审批环节", "可能的负责部门", "看不清或不确定", "错误",
+                         "用途（什么情况下用）", "审批环节", "可能的负责部门", "看不清或不确定", "无法识别原因", "错误",
                          "用时（秒）", "输入 token", "输出 token", "模型是否读对"],
-                [6, 12, 16, 28, 12, 6, 28, 50, 40, 40, 16, 30, 30, 9, 10, 10, 12], rows, "Q")
+                [6, 12, 16, 28, 12, 6, 28, 50, 40, 40, 16, 30, 30, 30, 9, 10, 10, 12], rows, "R")
     target.parent.mkdir(parents=True, exist_ok=True)
     book.save(target)
 
@@ -268,7 +276,7 @@ def find_forms(folder):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("folder", type=Path, help="表单文件夹，下设各分类子文件夹")
-    parser.add_argument("--mode", choices=("auto", "text", "image"), default="auto")
+    parser.add_argument("--mode", choices=("image", "text"), default="image")
     parser.add_argument("--dry-run", action="store_true", help="只列出每张表单的页数和读取方式，不调模型")
     parser.add_argument("--force", action="store_true", help="忽略缓存，全部重新请求模型")
     parser.add_argument("--workers", type=int, default=2, help="同时请求模型的表单数，默认 2")
