@@ -273,6 +273,8 @@ async def main():
     parser.add_argument("--force", action="store_true", help="忽略缓存，全部重新请求模型")
     parser.add_argument("--workers", type=int, default=2, help="同时请求模型的表单数，默认 2")
     parser.add_argument("--limit", type=int, default=0, help="只处理前 N 张，试跑用")
+    parser.add_argument("--effort", choices=("off", "low", "high", "xhigh"),
+                        help="思考强度，只对本脚本生效；不填用 .env 的 VLLM_REASONING_EFFORT，那里也没填就用服务端默认（high）")
     args = parser.parse_args()
 
     forms, others = find_forms(args.folder)
@@ -294,6 +296,9 @@ async def main():
 
     os.environ["MODEL_PROVIDER"] = "vllm"
     settings = Settings.load()
+    if args.effort:
+        settings.vllm_reasoning_effort = args.effort
+    print(f"思考强度：{settings.vllm_reasoning_effort or '服务端默认（high）'}")
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     http_client = vllm_http_client(settings.vllm_ca_cert)
     client = openai.AsyncOpenAI(base_url=settings.vllm_base_url, api_key=settings.api_key,
