@@ -1,5 +1,5 @@
-"""院内 vLLM 模型服务自检：模型列表 → 普通对话 → 工具调用 → 图片输入 → 思考回传的两轮工具调用，
-任一步失败即停止并给出原因分类。
+"""院内 vLLM 模型服务自检：模型列表 → 普通对话 → 工具调用 → 图片输入 → 思考回传的两轮工具调用
+→ 一页原页图片占多少 token，任一步失败即停止并给出原因分类。
 
 用法（项目根目录）：uv run --locked python scripts/check_llm.py
 读取 .env 中的 VLLM_* 配置，不论 MODEL_PROVIDER 当前是什么；不打印密钥。
@@ -197,14 +197,30 @@ async def main():
         return (f"\n  第一轮思考：{len(reasoning)} 字，已随 tool_calls 回传；第二轮回复：{answer.strip()[:80]!r}"
                 + (f"；前缀缓存命中 {cached} token" if cached is not None else ""))
 
+    async def page_tokens():
+        # 看原页按长边 2048 渲染，A4 页为 1449×2048；同一句提问带图和不带图的输入 token 之差就是一页图片的占用。
+        picture = Image.new("RGB", (1449, 2048), "white")
+        buffer = io.BytesIO()
+        picture.save(buffer, "JPEG")
+        uri = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+        question = {"type": "text", "text": "这是一张空白页吗？只回答是或不是。"}
+        counts = []
+        for content in ([question], [question, {"type": "image_url", "image_url": {"url": uri}}]):
+            response = await client.chat.completions.create(
+                model=settings.model, max_tokens=4096, extra_body=extra_body,
+                messages=[{"role": "user", "content": content}])
+            counts.append(response.usage.prompt_tokens)
+        return f"\n  一页 A4 原页图片（1449×2048）约占 {counts[1] - counts[0]} token"
+
     try:
-        for title, action in [("1/5 GET /v1/models", models), ("2/5 普通对话", chat), ("3/5 工具调用", tools),
-                              ("4/5 图片输入", image), ("5/5 思考回传的两轮工具调用", reasoning_roundtrip)]:
+        for title, action in [("1/6 GET /v1/models", models), ("2/6 普通对话", chat), ("3/6 工具调用", tools),
+                              ("4/6 图片输入", image), ("5/6 思考回传的两轮工具调用", reasoning_roundtrip),
+                              ("6/6 原页图片的 token 占用", page_tokens)]:
             if not await step(title, action):
                 return 1
     finally:
         await http_client.aclose()
-    print("\n全部通过：证书、密钥、网络、工具调用、图片输入与思考回传均正常。")
+    print("\n全部通过：证书、密钥、网络、工具调用、图片输入与思考回传均正常，原页图片占用见第 6 步。")
     return 0
 
 

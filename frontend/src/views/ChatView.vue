@@ -76,7 +76,7 @@ const canSend = () => Boolean(chat.draft.trim() || chat.draftImages.length) && !
 
 const statusLabel: Record<string, string> = { waiting: '等待你的回答', failed: '生成失败', interrupted: '已中断' }
 const toolLabel: Record<string, string> = {
-  search_documents: '搜索正文', locate_document_structure: '定位制度', query_table: '查表格', read_document_content: '读取内容', ask_question: '询问用户',
+  search_documents: '搜索正文', locate_document_structure: '定位制度', query_table: '查表格', read_document_content: '读取内容', read_page: '看原页', ask_question: '询问用户',
 }
 const scopeLabel: Record<string, string> = { node: '所选段落', article: '整条条款', neighbors: '相邻段落', page: '原页核对' }
 const examples = [
@@ -117,6 +117,9 @@ function toolResult(tool: Tool) {
   }
   if (tool.name === 'locate_document_structure') return `找到 ${result.total} 处`
   if (tool.name === 'query_table') return `返回 ${result.rows} 行`
+  if (tool.name === 'read_page') {
+    return `《${result.title}》第 ${result.pages?.join('、')} 页${result.images ? ` · 其中 ${result.images} 页看图片` : ''}`
+  }
   if (result.experience !== undefined) return `经验全文 · ${result.experience}`
   const path = (result.path || []).filter(label => label !== result.title).join(' / ')
   const pages = result.pages?.length ? `第 ${result.pages.join('、')} 页` : ''

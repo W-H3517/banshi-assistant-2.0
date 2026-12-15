@@ -12,6 +12,7 @@ from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     ModelMessagesTypeAdapter,
+    ModelRequest,
     ModelResponse,
     PartDeltaEvent,
     PartStartEvent,
@@ -28,6 +29,7 @@ from sqlalchemy import select, update
 from .agent import create_agent, opening_search, prompt_version
 from .db import Conversation, now
 from .indexing import INDEX_VERSION
+from .knowledge.pages import without_page_images
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +38,14 @@ def saved_history(messages, keep_thinking):
     """要写进数据库的对话历史。思考内容始终不展示给用户。
 
     院内 vLLM（Qwen4 preserve_thinking）要求历史思考随后续请求回传，所以连同思考一起保存；
-    其他供应商的思考只在本次运行内使用，不写进历史。"""
+    其他供应商的思考只在本次运行内使用，不写进历史。看原页的页面图只在当轮使用，换成文字说明再保存。"""
     if not keep_thinking:
         messages = [replace(message, parts=[part for part in message.parts if not isinstance(part, ThinkingPart)])
                     if isinstance(message, ModelResponse) else message for message in messages]
+    messages = [replace(message, parts=[
+        replace(part, content=without_page_images(part.content))
+        if isinstance(part, ToolReturnPart) and part.tool_name == "read_page" else part
+        for part in message.parts]) if isinstance(message, ModelRequest) else message for message in messages]
     return ModelMessagesTypeAdapter.dump_python(messages, mode="json")
 
 
@@ -60,7 +66,8 @@ def detail(conversation):
 
 
 SHOWN_ARGS = {"search_documents": ("queries",), "locate_document_structure": ("query",),
-              "query_table": ("keywords", "columns"), "ask_question": ("question",)}
+              "query_table": ("keywords", "columns"), "ask_question": ("question",),
+              "read_page": ("pages",)}
 
 
 def tool_input(name, args):
@@ -76,6 +83,10 @@ def tool_summary(name, content):
         return {"total": content["total"]}
     if name == "query_table":
         return {"rows": len(content["rows"])}
+    if name == "read_page":
+        info = content[0]
+        return {"title": info["title"], "pages": [page["page"] for page in info["pages"]],
+                "images": sum(page["mode"] == "image" for page in info["pages"])}
     return {"answer": content}  # 追问恢复时工具结果就是用户的回答
 
 
@@ -275,6 +286,10 @@ class ChatService:
                             for page in doc.get("pages", [doc.get("page")]):
                                 cite(doc["id"], page, doc.get("title") or titles[doc["id"]],
                                      doc.get("node_id"))
+                    if succeeded and event.part.tool_name == "read_page":
+                        info = event.part.content[0]
+                        for page in info["pages"]:
+                            cite(info["id"], page["page"], info["title"], None)
                     if succeeded and event.part.tool_name == "query_table":
                         content = event.part.content
                         for row in content["rows"]:

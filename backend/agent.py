@@ -10,6 +10,8 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, User
 from .config import Settings
 from .context import CompactHistory, compact_view
 from .db import Database
+from .images import MAX_IMAGES, turn_image_count
+from .knowledge.pages import NO_IMAGE_NOTE, QUOTA_NOTE
 from .knowledge.search import MAX_SEARCH_QUERIES
 from .models import create_model, model_settings
 
@@ -19,7 +21,7 @@ SearchQueries = Annotated[list[SearchText], Field(min_length=1, max_length=MAX_S
                           BeforeValidator(lambda value: [value] if isinstance(value, str) else value)]
 
 INSTRUCTIONS_TEMPLATE = """你是部门办事助手。根据用户问题自主决定直接回答、问问题或查资料。
-可用工具为 ask_question（问问题）、search_documents（搜索正文）和 query_table（查表格）。不必每次调用工具。
+可用工具为 ask_question（问问题）、search_documents（搜索正文）、query_table（查表格）和 read_page（看原页）。不必每次调用工具。
 用户可能附带图片（单据、通知、系统页面截图等）：先读懂图片内容，再按其中涉及的事项检索制度；图中看不清或缺失的信息要说明，不要猜测。
 {opening}
 每次模型响应最多调用一次search_documents，queries放1至4个查询。先查最直接相关的事项，核对结果后再补查仍缺依据的事项。
@@ -46,6 +48,7 @@ items或experiences带reused时表示对话中此前已提供且仍在上下文�
 大表附带的行不含所需条件，或未筛到行时，用 query_table 传该命中的 node_id 和表中写法的关键词（如地区、类别、职级）查行；表内大多数行都有的词会被忽略。按字段、单位和 citation 作答，核对承接上页的字段与解析警告。
 片段可能不完整，注意例外、适用范围及跨页条件；依据不足时说明缺失内容，并给出已有引用供用户核对原文。
 扫描资料的工具结果会附识别警告，日期、金额和盖章区域应提示核对原 PDF，不把识别分数视为正确性保证。
+检索片段不够判断时（表格错位或跨页、扫描识别不清、要看格式或印章），用 read_page 看原页核对；只看需要的页，每轮最多 5 张图片（含用户上传的图片）。看过的页照常用该页 citation 引用。
 回答引用写成 Markdown 链接并指出对应条款：链接文字写制度标题和页码，链接地址必须是检索结果中该条 citation 字段的原值，例如 [差旅费管理办法，第 7 页](/api/documents/8c4f2a1e-6d3b-4b7a-9e25-1f0a7c9d3e62#page=7)。
 链接地址只能照抄检索结果给出的地址，不要写字段名或自拟地址，也不要添加 citation: 前缀。
 先查完再回答：调用工具的同一次响应里不给结论，最多用一句话说明要查什么，例如“查一下订票要求”。
@@ -180,6 +183,34 @@ def create_agent(settings: Settings, user_id: str, db: Database, *, model=None):
             return await db.knowledge.query_table(table_id, keywords or [], columns or [])
         except ValueError as exc:
             raise ModelRetry(str(exc)) from None
+
+    granted = {"step": None, "count": 0}  # 同一次模型响应里已发出的页面图：并行调用之间它们还不在 ctx.messages 里
+
+    @agent.tool(strict=False, sequential=True)
+    async def read_page(ctx: RunContext, document_id: str, pages: list[int], image: bool = False) -> list:
+        """看制度原文的整页：普通文字页返回该页全部文字，扫描页和含表格的页返回整页图片。
+
+        检索片段不够判断时用，例如表格错位或跨页、扫描识别不清、要看格式或印章。
+        每轮最多 5 张图片（含用户上传的图片）；名额用完时图片页标 skipped，不发送图片。
+
+        Args:
+            document_id: 检索结果 items 的 id（文件 id）。
+            pages: PDF 物理页码，即 citation 里 #page= 后的数字；一次 1 至 3 页。
+            image: 普通文字页也要看图片（如核对格式、印章）时填 true；扫描页和表格页总是给图片。
+        """
+        step = (ctx.run_id, ctx.run_step)
+        if granted["step"] != step:
+            granted["step"], granted["count"] = step, 0
+        if settings.image_input:
+            quota, note = max(MAX_IMAGES - turn_image_count(ctx.messages) - granted["count"], 0), QUOTA_NOTE
+        else:
+            quota, note = 0, NO_IMAGE_NOTE  # DeepSeek、Ollama 不收图片：只给文字页
+        try:
+            info, images = await db.knowledge.read_pages(document_id, pages, image, quota, note)
+        except ValueError as exc:
+            raise ModelRetry(str(exc)) from None
+        granted["count"] += len(images)
+        return [{**info, "images_left": quota - len(images)}, *images]
 
     @agent.tool_plain(strict=False)
     async def ask_question(question: str, options: list[str] | None = None) -> str:

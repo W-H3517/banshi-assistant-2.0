@@ -19,7 +19,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from .images import limit_images
+from .images import is_image, limit_images, may_hold_images
 
 # 本地模型单次上下文 65536；已结束轮次的估算上限，其余留给当前轮工具结果（实测单轮可达约 24k）和输出。
 CONTEXT_WINDOW = 65536
@@ -56,8 +56,12 @@ def part_size(part):
         value = part.args
     else:
         value = getattr(part, "content", "")
-    if isinstance(part, UserPromptPart) and not isinstance(value, str):
-        return sum(len(item) if isinstance(item, str) else IMAGE_TOKENS / TOKENS_PER_CHAR for item in value)
+    if may_hold_images(part):
+        return sum(IMAGE_TOKENS / TOKENS_PER_CHAR if is_image(item) else text_size(item) for item in value)
+    return text_size(value)
+
+
+def text_size(value):
     return len(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str))
 
 
@@ -127,12 +131,21 @@ def compact_table(content):
     return result
 
 
+def compact_page(content):
+    """看原页的压缩版：只留文件和各页出处，页面文字和图片都去掉。"""
+    info = content[0]
+    return {"compacted": COMPACT_NOTE.replace("重新检索", "重新检索或看原页"), "title": info["title"],
+            "pages": [{"page": page["page"], "citation": page["citation"]} for page in info["pages"]]}
+
+
 def compact_return(part, listed, cited):
     """压缩一次工具返回；多余的被跳过搜索返回 None，连同其调用一起去掉。"""
     if part.tool_name == "search_documents":
         return None if "skipped" in part.content else compact_search(part.content, listed, cited)
     if part.tool_name == "query_table":
         return compact_table(part.content)
+    if part.tool_name == "read_page":
+        return compact_page(part.content)
     return part.content
 
 

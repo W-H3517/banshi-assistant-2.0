@@ -1,4 +1,4 @@
-"""制度知识库：资料维护、正文检索、结构定位与阅读。"""
+"""制度知识库：资料维护、正文检索、结构定位与阅读、看原页。"""
 
 import asyncio
 import logging
@@ -10,6 +10,7 @@ from ..parsing.pool import ParsePool
 from .experiences import Experiences
 from .folders import FolderError, Folders
 from .library import DuplicateDocument, Library, public_document
+from .pages import Pages
 from .reading import Reading
 from .search import MAX_RESULTS, Search, terms
 from .tables import Tables
@@ -18,7 +19,7 @@ __all__ = ["MAX_RESULTS", "DuplicateDocument", "FolderError", "KnowledgeBase", "
 logger = logging.getLogger(__name__)
 
 
-class KnowledgeBase(Library, Folders, Search, Reading, Experiences, Tables):
+class KnowledgeBase(Library, Folders, Search, Reading, Pages, Experiences, Tables):
     def __init__(self, db, embeddings, ocr=None, max_pages=MAX_PAGES, parse_workers=1):
         self.db = db
         self.max_pages = max_pages
