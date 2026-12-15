@@ -86,26 +86,59 @@ def mark_positional_signatures(page):
         return
 
 
+def text_size(block):
+    """字号：文字页取字号；扫描页没有字号，取 OCR 行高（字高）代替。"""
+    if block.get("font_size"):
+        return block["font_size"]
+    if block.get("method") == "ocr" and block.get("bbox"):
+        return block["bbox"][3] - block["bbox"][1]
+    return 0
+
+
+def centered(block, page):
+    """行在页面上左右居中：行中点离页面中线不超过两个字高。"""
+    x0, _, x1, _ = block["bbox"]
+    middle = page["view_box"][0] + page["width"] / 2
+    return abs((x0 + x1) / 2 - middle) <= text_size(block) * 2
+
+
+def title_note(block, title_lines, page):
+    """标题题注：紧贴标题正下方、左右居中、整行加圆括号，如“（2023年修订）”。"""
+    text = block["text"].strip()
+    last = title_lines[-1]
+    return (block.get("bbox") and text[:1] in "（(" and text[-1:] in "）)"
+            and centered(block, page)
+            and block["bbox"][1] - last["bbox"][3] <= text_size(last))
+
+
 def classify_layout(pages, title=""):
     first = [b for b in pages[0]["blocks"] if b["kind"] == "text"]
-    native_sizes = [b["font_size"] for p in pages for b in p["blocks"] if b.get("font_size")]
-    body_size = median(native_sizes) if native_sizes else 0
+    # 正文字号：首页是扫描页就按各扫描页 OCR 行高算，否则按文字页字号算。
+    method = first[0]["method"] if first else None
+    sizes = [text_size(b) for p in pages for b in p["blocks"]
+             if b["kind"] in ("text", "footnote") and b.get("method") == method and text_size(b)]
+    body_size = median(sizes) if sizes else 0
     candidates = []
     if first and body_size:
-        largest = max(b.get("font_size", 0) for b in first)
+        largest = max(text_size(b) for b in first)
         if largest > body_size * 1.2:
-            candidates = [b for b in first if b.get("font_size", 0) >= largest * .9
+            # 标题：首页字明显大于正文、左右居中的行，可分多行（GB/T 9704 7.3.1）。
+            candidates = [b for b in first if text_size(b) >= largest * .9
+                          and text_size(b) > body_size * 1.2
+                          and (method != "ocr" or centered(b, pages[0]))
                           and not re.search(r"[。！？?]|^第.+[章节条]", b["text"])]
     if candidates:
         title = "".join(b["text"] for b in candidates)
-        for b in candidates:
+        rest = first[first.index(candidates[-1]) + 1:]
+        notes = rest[:1] if rest and title_note(rest[0], candidates, pages[0]) else []
+        for b in candidates + notes:
             b["kind"] = "document_title"
         # 无正文编号和句子、且存在封面日期的独立封面，其余文字保留为封面信息。
         cover = (any(DATE.search(b["text"]) for b in first)
                  and not any(re.search(r"[。！？?]|^第.+[章节条]|^\d+[.．、]", b["text"]) for b in first))
         if cover:
             for b in first:
-                if b not in candidates:
+                if b not in candidates and b not in notes:
                     b.update(kind="cover_info", excluded_reason="封面机构、出版信息，原页保留")
     if not title and first:
         title = first[0]["text"] if not re.search(r"[。！？?]$", first[0]["text"]) else ""
