@@ -13,12 +13,14 @@ from ..db import (
     Document,
     DocumentIndex,
     Folder,
+    FormTemplate,
     SeedImport,
     User,
 )
 from ..indexing import INDEX_VERSION, prepare_document
-from ..marks import delete_marks, document_marks
+from ..marks import delete_marks, document_marks, on_template, user_names
 from ..preflight import stale_message
+from .forms import delete_templates, public_template
 from .outline import normalize_label
 
 logger = logging.getLogger(__name__)
@@ -162,6 +164,7 @@ class Library:
             if await session.get(Document, document_id) is None:
                 return False
             await delete_marks(session, document_id)
+            await delete_templates(session, document_id)
             await session.execute(delete(Chunk).where(Chunk.document_id == document_id))
             await session.execute(delete(DocumentIndex).where(
                 DocumentIndex.document_id == document_id))
@@ -198,7 +201,8 @@ class Library:
         所有登录用户都能看片段的正文、所属和位置；diagnostics 为真（管理员）时另带
         token 数、阅读边界、定位状态等诊断信息。parent_id 用于把整表的引用对应到各行片段。
         context/body 是片段文字拆出的上文与正文；scanned 表示片段含扫描识别（OCR）页的文字。
-        管理员看到全部片段，片段带 excluded（不参与检索）和 mark（标记）；员工看不到不参与检索的片段。
+        管理员看到全部片段，片段带 excluded（不参与检索）、mark（标记）和 form_template（落在填表模板页上），
+        另带本文件的填表模板；员工看不到不参与检索的片段。
         """
         async with self.db.sessions() as session:
             document = await session.get(Document, document_id)
@@ -213,6 +217,9 @@ class Library:
                 statement = statement.where(Chunk.excluded.is_(False))
             chunks = (await session.execute(statement.order_by(Chunk.ordinal))).all()
             marks = await document_marks(session, document_id) if diagnostics else {}
+            templates = list(await session.scalars(select(FormTemplate).where(
+                FormTemplate.document_id == document_id).order_by(FormTemplate.first_page))) if diagnostics else []
+            names = await user_names(session, [t.updated_by for t in templates])
         parents = {node["id"]: node["parent_id"] for node in nodes}
         # 表格行片段挂在表格节点下；附上行节点 ID，查表引用的行可单独高亮。
         row_nodes = {(node["parent_id"], node["row"]): node["id"] for node in nodes
@@ -230,9 +237,11 @@ class Library:
         result = {"pages": meta["pages"], "ocr_pages": meta["ocr_pages"], "warnings": meta["warnings"],
                   "document": public_document(document)}
         if diagnostics:
+            ranges = [(t.first_page, t.last_page) for t in templates]
             for item, chunk in zip(items, chunks, strict=True):
                 item["excluded"], item["mark"] = chunk.excluded, marks.get(chunk.id)
+                item["form_template"] = on_template(item["pages"], ranges)
             return {**result, "version": version, "removed_line_count": meta["removed_line_count"],
-                    "chunks": items}
+                    "chunks": items, "form_templates": [public_template(t, names) for t in templates]}
         return {**result, "chunks": [{key: item[key] for key in READER_FIELDS if key in item}
                                      for item in items]}

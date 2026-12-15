@@ -213,6 +213,40 @@ class ChunkMarkEvent(Base):
     created_at: Mapped[str] = mapped_column(default=now)
 
 
+class FormTemplate(Base):
+    """管理员标出的填表模板页（空白申请表、预算表等附件）。
+
+    按“文件 + 页码”记录：原 PDF 不变，页码就不变，重建索引后不用重新挂。模板页原来切出的片段不参与检索，
+    由这里的名称、附件号和栏目作检索入口；vector 是这段入口文字的向量。
+    """
+
+    __tablename__ = "form_templates"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"), index=True)
+    first_page: Mapped[int]
+    last_page: Mapped[int]
+    name: Mapped[str]
+    attachment: Mapped[str] = mapped_column(default="")
+    fields: Mapped[list] = mapped_column(JSON)
+    vector: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[str] = mapped_column(default=now)
+    updated_at: Mapped[str] = mapped_column(default=now, index=True)
+    updated_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+
+
+class FormTemplateEvent(Base):
+    """填表模板的操作记录；模板撤销后记录仍保留，summary 存当时的模板名和页码。"""
+
+    __tablename__ = "form_template_events"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    template_id: Mapped[str] = mapped_column(index=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"), index=True)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str]
+    summary: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = mapped_column(default=now)
+
+
 class Experience(Base):
     """员工经验。original 是提交人的原文，content 是管理员审核调整后对外发布的内容。"""
 

@@ -38,6 +38,7 @@ async def test_agent_batch_budget_shares_slots_between_queries():
     kb = Search()
     kb.search = AsyncMock(side_effect=lambda query, *_: hits(query))
     kb.search_experiences = AsyncMock(return_value=[])
+    kb.search_forms = AsyncMock(return_value=[])
     kb.rule_cards = AsyncMock(return_value=[])
     single = await kb.search_bundle(["住宿"])
     assert len(single["items"]) == 6
@@ -189,6 +190,7 @@ async def test_duplicates_across_queries_keep_their_slots():
     kb = Search()
     kb.search = AsyncMock(side_effect=lambda query, *_: hits(query))
     kb.search_experiences = AsyncMock(return_value=[])
+    kb.search_forms = AsyncMock(return_value=[])
     kb.rule_cards = AsyncMock(return_value=[])
     batch = await kb.search_bundle(["住宿", "订票"])
     assert [item["node_id"] for item in batch["items"]] == [

@@ -30,6 +30,11 @@ export interface Conversation {
 /** folder_id 为所在目录，null 表示根目录。 */
 export interface Document { id: string; folder_id: string | null; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number }
 
+/** 填表模板：管理员标出的空白表格页；document_title 只在全部模板列表里有。 */
+export interface FormTemplate {
+  id: string; document_id: string; first_page: number; last_page: number; name: string; attachment: string
+  fields: string[]; updated_at: string; updated_by: string; document_title?: string
+}
 /** 资料库目录；parent_id 为 null 表示在根目录下。 */
 export interface Folder { id: string; parent_id: string | null; name: string }
 

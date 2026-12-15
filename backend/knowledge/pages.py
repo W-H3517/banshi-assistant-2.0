@@ -1,6 +1,6 @@
 """看原页：按页从库里的原 PDF 取内容给模型。
 
-普通文字页给该页全部文字；扫描页、含表格的页给当场渲染的整页图片（不预先导出、不存库）。
+普通文字页给该页全部文字；填表模板页、扫描页、含表格的页给当场渲染的整页图片（不预先导出、不存库）。
 """
 
 import asyncio
@@ -58,11 +58,14 @@ class Pages:
         if bad := [n for n in numbers if not 1 <= n <= total]:
             raise ValueError(f"第 {'、'.join(map(str, bad))} 页不存在，该文件共 {total} 页")
         scanned = set(row.meta["ocr_pages"])
+        templates = await self.template_pages(document_id)
         result, render = [], []
         for number in numbers:
             blocks = row.blocks[number - 1]
             entry = {"page": number, "citation": f"/api/documents/{document_id}#page={number}"}
-            if number in scanned:
+            if number in templates:
+                reason = "填表模板"
+            elif number in scanned:
                 reason = "扫描页"
             elif any(block["kind"] == "table" for block in blocks):
                 reason = "含表格"
