@@ -131,3 +131,17 @@ def test_end_to_end_asks_follows_up_judges_and_reports(tmp_path, monkeypatch):
     assert [row[columns.index("等级")] for row in detail[1:]] == ["好", "好"]
     assert detail[1][columns.index("会话链接")] == "打开对话"
     assert book["明细"].cell(2, columns.index("会话链接") + 1).hyperlink.target == original["会话链接"]
+
+
+def test_in_parallel_caps_workers():
+    state = {"now": 0, "peak": 0, "done": 0}
+
+    async def job():
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await asyncio.sleep(0.01)
+        state["now"] -= 1
+        state["done"] += 1
+
+    asyncio.run(run_eval.in_parallel([job() for _ in range(7)], 3))
+    assert (state["peak"], state["done"]) == (3, 7)

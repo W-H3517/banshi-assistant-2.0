@@ -2,7 +2,7 @@
 
 用法（项目根目录，本机运行；测评集、回答和报告都只留在本机 data/eval/，已被 Git 忽略）：
     uv run --locked python scripts/run_eval.py <测评集.xlsx> --user 测评账号 [--base-url http://127.0.0.1:8000]
-        [--run 名称] [--only C01,F13] [--no-judge] [--rejudge] [--judge-effort low]
+        [--run 名称] [--only C01,F13] [--workers 3] [--no-judge] [--rejudge] [--judge-effort low]
 
 先照常启动办事助手（它连的模型和知识库就是被测对象），再运行本脚本。脚本像普通员工一样登录、新建会话、提问，
 每个问法留成测评账号下的一条正常会话，报告里附会话链接：用测评账号登录后点开即可看原始对话。
@@ -423,20 +423,41 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-async def collect_answers(runs, run_dir, client, base_url):
-    for position, run in enumerate(runs, 1):
-        target = run_dir / "answers" / f"{run_key(run)}.json"
-        cached = read_json(target)
-        if cached and not cached["错误"]:
-            continue
+async def in_parallel(jobs, workers):
+    """最多 workers 个同时进行；内网模型也在服务正式用户，不宜开太多。"""
+    limit = asyncio.Semaphore(workers)
+
+    async def guarded(job):
+        async with limit:
+            await job
+
+    await asyncio.gather(*(guarded(job) for job in jobs))
+
+
+async def collect_answers(runs, run_dir, client, base_url, workers):
+    async def one(position, run, target):
         print(f"[{position}/{len(runs)}] 提问 {run_key(run)}：{run['提问'][:30]}")
         record = await ask(client, base_url, run)
         write_json(target, record)
-        print(f"    {'失败：' + record['错误'] if record['错误'] else '完成'}，{record['用时']} 秒，"
+        print(f"[{position}/{len(runs)}] {run_key(run)} "
+              f"{'失败：' + record['错误'] if record['错误'] else '完成'}，{record['用时']} 秒，"
               f"工具 {len(record['工具'])} 次" + (f"，反问 {len(record['追问'])} 次" if record["追问"] else ""))
 
+    jobs = []
+    for position, run in enumerate(runs, 1):
+        target = run_dir / "answers" / f"{run_key(run)}.json"
+        cached = read_json(target)
+        if not (cached and not cached["错误"]):
+            jobs.append(one(position, run, target))
+    await in_parallel(jobs, workers)
 
-async def collect_verdicts(runs, run_dir, agent, rejudge):
+
+async def collect_verdicts(runs, run_dir, agent, rejudge, workers):
+    async def one(position, run, record, target):
+        print(f"[{position}/{len(runs)}] 判分 {run_key(run)}")
+        write_json(target, await judge(agent, run, record))
+
+    jobs = []
     for position, run in enumerate(runs, 1):
         record = read_json(run_dir / "answers" / f"{run_key(run)}.json")
         if record is None or record["错误"] or not record["回答"]:
@@ -445,8 +466,8 @@ async def collect_verdicts(runs, run_dir, agent, rejudge):
         cached = read_json(target)
         if cached and not cached["错误"] and cached["版本"] == judge_fingerprint(run, record) and not rejudge:
             continue
-        print(f"[{position}/{len(runs)}] 判分 {run_key(run)}")
-        write_json(target, await judge(agent, run, record))
+        jobs.append(one(position, run, record, target))
+    await in_parallel(jobs, workers)
 
 
 def build_report(runs, run_dir, name, source):
@@ -476,6 +497,7 @@ async def main(argv=None, transport=None):
     parser.add_argument("--only", help="只测这些编号，逗号分隔，如 C01,F13")
     parser.add_argument("--no-judge", action="store_true", help="只提问、不判分")
     parser.add_argument("--rejudge", action="store_true", help="不提问，全部重新判分")
+    parser.add_argument("--workers", type=int, default=3, help="同时提问/判分的路数，默认 3")
     parser.add_argument("--judge-effort", help="裁判思考强度（院内 vLLM：off/low/high/xhigh），默认用 .env 的设置")
     args = parser.parse_args(argv)
 
@@ -493,9 +515,10 @@ async def main(argv=None, transport=None):
                                       verify=str(args.ca) if args.ca else True,
                                       timeout=httpx2.Timeout(600, connect=10)) as client:
             await login(client, args.user, password)
-            await collect_answers(runs, run_dir, client, base_url)
+            await collect_answers(runs, run_dir, client, base_url, args.workers)
     if not args.no_judge:
-        await collect_verdicts(runs, run_dir, create_judge(Settings.load(), args.judge_effort), args.rejudge)
+        await collect_verdicts(runs, run_dir, create_judge(Settings.load(), args.judge_effort), args.rejudge,
+                               args.workers)
     target, rows = build_report(runs, run_dir, args.run, args.cases)
     failed = sum(1 for row in rows if row["等级"] == "失败")
     print(f"\n报告：{target}\n共 {len(rows)} 个问法" + (f"，{failed} 个失败（同名重跑只补这些）" if failed else ""))
