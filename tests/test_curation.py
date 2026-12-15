@@ -4,6 +4,7 @@ from sqlalchemy import select
 from backend.app import create_app
 from backend.config import Settings
 from backend.db import ChunkMark, DocumentEvent, User
+from backend.reindex import rebuild
 from tests.test_app import delete_selection, login
 
 
@@ -52,7 +53,7 @@ def test_delete_keeps_contents_merging_same_names_or_deletes_everything(tmp_path
 
         keep = delete_selection(client, folder_ids=[a], dry_run=True).json()
         assert keep == {"documents": 0, "folders": 1, "contents": 2, "subfolders": 2, "targets": ["根目录"],
-                        "blocked": "", "marked": 0, "templated": 0}
+                        "blocked": "", "marked": 0, "templated": 0, "reviewed": 0}
         everything = delete_selection(client, folder_ids=[a], contents="delete", dry_run=True).json()
         assert everything == {**keep, "documents": 2, "folders": 3, "marked": 1, "targets": []}
         # 试删不改任何东西。
@@ -95,3 +96,35 @@ def test_selection_checks(tmp_path):
         assert delete_selection(client, folder_ids=[inner, a], dry_run=True).json()["targets"] == ["根目录"]
         assert delete_selection(client, folder_ids=[inner, a]).status_code == 200
         assert tree(client)["B"] == [] and doc in tree(client)[""]
+
+
+def test_review_marks_then_goes_stale_after_reindex(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        login(client)
+        first, second, _ = sorted(doc["id"] for doc in client.get("/api/documents").json())
+
+        def reviews():
+            return {doc["id"]: doc["review"] for doc in client.get("/api/documents").json()}
+        assert {r["state"] for r in reviews().values()} == {"none"}
+        marked = client.put("/api/library/review", json={"document_ids": [first, second], "reviewed": True})
+        assert marked.status_code == 200 and marked.json()[first] == {**marked.json()[first], "state": "done",
+                                                                     "by": "制度管理员"}
+        assert reviews()[first]["state"] == "done"
+        assert client.put("/api/library/review", json={"document_ids": [second], "reviewed": False}).json() == {
+            second: {"state": "none"}}
+        assert client.put("/api/library/review", json={"document_ids": ["missing"], "reviewed": True}).status_code == 404
+        assert delete_selection(client, [first, second], dry_run=True).json()["reviewed"] == 1
+
+        login(client, "alice")
+        assert "review" not in client.get("/api/documents").json()[0]
+        assert client.put("/api/library/review", json={"document_ids": [first], "reviewed": True}).status_code == 403
+
+        login(client)
+        client.portal.call(rebuild, client.app.state.db, settings)
+        assert reviews()[first]["state"] == "stale"
+
+        async def actions():
+            async with client.app.state.db.sessions() as session:
+                return sorted(e.action for e in await session.scalars(select(DocumentEvent)))
+        assert client.portal.call(actions) == ["review", "review", "unreview"]

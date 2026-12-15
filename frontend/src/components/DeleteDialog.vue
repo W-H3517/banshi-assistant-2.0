@@ -13,7 +13,7 @@ import { useLibraryStore } from '../stores/library'
 /** 后端试删或删除后给出的摘要。 */
 export interface DeletionSummary {
   documents: number; folders: number; contents: number; subfolders: number
-  targets: string[]; blocked: string; marked: number; templated: number
+  targets: string[]; blocked: string; marked: number; templated: number; reviewed: number
 }
 type Contents = 'keep' | 'delete'
 
@@ -73,7 +73,8 @@ const impact = computed(() => {
   const p = plan.value!
   if (!p.documents) return '只删除目录，不删除任何制度。'
   const extra = [p.marked && `${p.marked} 份的片段标记`, p.templated && `${p.templated} 份的填表模板`].filter(Boolean).join('、')
-  return `将删除 ${p.documents} 份制度的原文、检索索引${extra ? `，以及其中 ${extra}` : ''}。历史对话保留，里面的原文链接会失效。删除后不能恢复。`
+  const reviewed = p.reviewed ? `其中 ${p.reviewed} 份已人工校验。` : ''
+  return `将删除 ${p.documents} 份制度的原文、检索索引${extra ? `，以及其中 ${extra}` : ''}。${reviewed}历史对话保留，里面的原文链接会失效。删除后不能恢复。`
 })
 
 async function confirm() {

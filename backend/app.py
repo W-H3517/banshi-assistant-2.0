@@ -95,6 +95,11 @@ class Deletion(Selection):
     dry_run: bool = False
 
 
+class ReviewBody(BaseModel):
+    document_ids: list[str] = Field(min_length=1, max_length=MAX_SELECTION)
+    reviewed: bool
+
+
 class Move(Selection):
     folder_id: str | None = None  # 目标目录，None 为根目录
 
@@ -252,10 +257,15 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.get("/api/documents")
     async def documents(user: UserDep, q: str = ""):
+        """资料列表；管理员看到的每份另带人工校验状态 review。"""
         try:
-            return await app.state.db.knowledge.documents(q)
+            documents = await app.state.db.knowledge.documents(q)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+        if is_staff(user):
+            reviews = await app.state.db.knowledge.reviews()
+            documents = [{**doc, "review": reviews[doc["id"]]} for doc in documents]
+        return documents
 
     @app.get("/api/upload-settings")
     async def upload_settings(user: UserDep):
@@ -285,6 +295,12 @@ def create_app(settings=None, *, agent_factory=create_agent):
         require_staff(user, "删除制度")
         return await folder_call(app.state.db.knowledge.delete_selection(
             body.document_ids, body.folder_ids, body.contents == "keep", user.id, body.dry_run))
+
+    @app.put("/api/library/review")
+    async def review(body: ReviewBody, user: UserDep):
+        """标为已校验或取消校验（单份、批量共用），返回这些制度的新状态。"""
+        require_staff(user, "标记人工校验")
+        return await folder_call(app.state.db.knowledge.set_review(body.document_ids, body.reviewed, user.id))
 
     @app.post("/api/library/moves")
     async def move_selection(body: Move, user: UserDep):

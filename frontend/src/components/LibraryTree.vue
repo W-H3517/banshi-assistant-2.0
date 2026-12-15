@@ -1,10 +1,13 @@
 <script setup lang="ts">
-/** 制度目录树：平时点制度打开、点目录选为当前目录；选择模式下每行可勾选，按住 Shift 连选。 */
+/**
+ * 制度目录树：平时点制度打开、点目录选为当前目录；选择模式下每行可勾选，按住 Shift 连选。
+ * 管理员另看到人工校验状态：制度后 ✓ 已校验或“待复核”，目录后“已校验/共几份”；可按状态筛选。
+ */
 import { computed, ref, watch } from 'vue'
-import { Document as DocumentIcon, Folder as FolderIcon } from '@element-plus/icons-vue'
-import type { Document, Folder } from '../api'
+import { Check, Document as DocumentIcon, Folder as FolderIcon } from '@element-plus/icons-vue'
 import { docTip } from '../documentTitle'
 import type { LibrarySelection } from '../librarySelection'
+import { buildTree, ROOT, type ReviewFilter, type TreeNode as Node } from '../libraryTree'
 import { useLibraryStore } from '../stores/library'
 
 const props = defineProps<{
@@ -13,22 +16,26 @@ const props = defineProps<{
   /** 当前目录，null 为根目录。 */
   folderId: string | null
   selection?: LibrarySelection
+  /** 按人工校验状态筛选；不传时不显示校验状态（普通员工）。 */
+  filter?: ReviewFilter
 }>()
 const emit = defineEmits<{ open: [id: string]; focus: [folderId: string | null] }>()
 const library = useLibraryStore()
-const ROOT = 'root'
-
-interface Node { key: string; label: string; folder?: Folder; doc?: Document; children?: Node[] }
-/** 根节点下先列目录再列制度，各自按名称排序。 */
-const tree = computed<Node[]>(() => {
-  const byName = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label, 'zh-CN')
-  const children = (parent: string | null): Node[] => [
-    ...library.folders.filter(folder => folder.parent_id === parent)
-      .map(folder => ({ key: folder.id, label: folder.name, folder, children: children(folder.id) })).sort(byName),
-    ...library.all.filter(doc => doc.folder_id === parent)
-      .map(doc => ({ key: doc.id, label: doc.title, doc })).sort(byName),
-  ]
-  return [{ key: ROOT, label: '全部制度', children: children(null) }]
+const reviewing = computed(() => !!props.filter)
+const tree = computed(() => buildTree(library.folders, library.all,
+  props.filter && props.filter !== 'all' ? doc => doc.review?.state === props.filter : undefined))
+/** 目录 ID → [已校验份数, 共几份]，含各级下级目录。 */
+const tally = computed(() => {
+  const counts = new Map<string, [number, number]>()
+  for (const doc of library.all) {
+    let parent = doc.folder_id
+    while (parent) {
+      const [done, total] = counts.get(parent) ?? [0, 0]
+      counts.set(parent, [done + (doc.review?.state === 'done' ? 1 : 0), total + 1])
+      parent = library.folders.find(f => f.id === parent)?.parent_id ?? null
+    }
+  }
+  return counts
 })
 
 /** 展开的目录：默认展开打开的制度所在的各级目录，之后随用户展开、收起变化，Shift 连选按它算可见行。 */
@@ -63,9 +70,15 @@ function rootState() {
   const on = top.length > 0 && top.every(checked)
   return { on, half: !on && top.some(node => checked(node) || indeterminate(node)) }
 }
+/** 设置一行的勾选。筛选时目录只代表筛出来的那些制度，不连带勾上被筛掉的。 */
+function apply(node: Node, on: boolean) {
+  const filtered = props.filter && props.filter !== 'all'
+  if (node.doc || !filtered) props.selection!.set(node.doc ? 'document' : 'folder', node.key, on)
+  else for (const child of node.children ?? []) apply(child, on)
+}
 function toggleRoot() {
   const on = !rootState().on
-  for (const node of tree.value[0]!.children!) props.selection!.set(node.doc ? 'document' : 'folder', node.key, on)
+  for (const node of tree.value[0]!.children!) apply(node, on)
 }
 
 let anchor: string | null = null
@@ -77,7 +90,7 @@ function toggle(node: Node, event: MouseEvent) {
   const from = rows.findIndex(row => row.key === anchor)
   const to = rows.findIndex(row => row.key === node.key)
   const range = event.shiftKey && from >= 0 ? rows.slice(Math.min(from, to), Math.max(from, to) + 1) : [node]
-  for (const row of range) props.selection!.set(row.doc ? 'document' : 'folder', row.key, on)
+  for (const row of range) apply(row, on)
   anchor = node.key
 }
 
@@ -105,7 +118,16 @@ function click(node: Node, _: unknown, __: unknown, event: MouseEvent) {
         />
         <el-icon :class="data.doc ? 'file' : 'dir'"><DocumentIcon v-if="data.doc" /><FolderIcon v-else /></el-icon>
         <span class="tree-label" :title="data.doc ? docTip(data.doc) : data.label">{{ data.label }}</span>
-        <span v-if="data.doc" class="tree-meta">{{ data.doc.page_count }} 页</span>
+        <span v-if="data.doc" class="tree-meta">
+          <template v-if="reviewing">
+            <el-icon v-if="data.doc.review?.state === 'done'" class="reviewed" title="已人工校验"><Check /></el-icon>
+            <span v-else-if="data.doc.review?.state === 'stale'" class="stale" title="校验后重建过索引，切分可能变了">待复核</span>
+          </template>
+          {{ data.doc.page_count }} 页
+        </span>
+        <span v-else-if="reviewing && data.folder && tally.get(data.key)" class="tree-meta" title="已校验 / 共几份">
+          {{ tally.get(data.key)![0] }}/{{ tally.get(data.key)![1] }}
+        </span>
       </span>
     </template>
   </el-tree>
@@ -119,6 +141,8 @@ function click(node: Node, _: unknown, __: unknown, event: MouseEvent) {
 .tree-node { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding-right: 8px; }
 .tree-node.target .tree-label { font-weight: 600; }
 .tree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-meta { margin-left: auto; flex-shrink: 0; font-size: var(--fs-xs); color: var(--text-3); }
+.tree-meta { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; font-size: var(--fs-xs); color: var(--text-3); }
+.reviewed { color: var(--success); font-size: 14px; }
+.stale { padding: 0 6px; border-radius: var(--radius-s); background: var(--warn-soft); color: var(--warn); font-size: 11px; line-height: 18px; }
 .pick { height: auto; margin-right: 2px; }
 </style>

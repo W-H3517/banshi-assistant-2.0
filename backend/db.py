@@ -106,10 +106,15 @@ class Document(Base):
     original: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
     created_at: Mapped[str] = mapped_column(default=now)
     uploaded_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    # 人工校验：管理员看过切分预览、确认解析和切分无误。reviewed_generation 是当时的索引代号，
+    # 重建索引会换代号，对不上即为“待复核”。reviewed_by 是用户 ID，账号不会删除，补列方便起见不设外键。
+    reviewed_at: Mapped[str | None]
+    reviewed_by: Mapped[str | None]
+    reviewed_generation: Mapped[str | None]
 
 
 class DocumentEvent(Base):
-    """制度的管理记录（如删除）。document_id 不设外键，制度删除后记录仍在；title 存当时的位置和显示名。"""
+    """制度的管理记录：review 标为已校验、unreview 取消校验、delete 删除。document_id 不设外键，制度删除后记录仍在；title 存当时的位置和显示名。"""
 
     __tablename__ = "document_events"
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
@@ -360,6 +365,8 @@ ADDED_COLUMNS = {
         "last_login_at": "VARCHAR",
     },
     "index_chunks": {"excluded": "BOOLEAN NOT NULL DEFAULT 0"},
+    "documents": {"reviewed_at": "VARCHAR", "reviewed_by": "VARCHAR",
+                  "reviewed_generation": "VARCHAR"},
 }
 
 

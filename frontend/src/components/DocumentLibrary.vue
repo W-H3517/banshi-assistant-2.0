@@ -8,6 +8,7 @@ import { day } from '../experience'
 import { docTip, suggestTitle } from '../documentTitle'
 import { guard, showError } from '../feedback'
 import { useLibrarySelection, type Selection } from '../librarySelection'
+import type { ReviewFilter } from '../libraryTree'
 import { useAuthStore } from '../stores/auth'
 import { useLibraryStore } from '../stores/library'
 import type { DeletionSummary } from './DeleteDialog.vue'
@@ -18,6 +19,7 @@ import LibraryTree from './LibraryTree.vue'
 const DocumentReader = defineAsyncComponent(() => import('./DocumentReader.vue'))
 const FolderUpload = defineAsyncComponent(() => import('./FolderUpload.vue'))
 const SelectionBar = defineAsyncComponent(() => import('./SelectionBar.vue'))
+const ReviewToggle = defineAsyncComponent(() => import('./ReviewToggle.vue'))
 const DeleteDialog = defineAsyncComponent(() => import('./DeleteDialog.vue'))
 
 const props = defineProps<{
@@ -109,6 +111,25 @@ async function renameFolder() {
     await library.load()
   })
 }
+/** 人工校验：进度、按状态筛选目录树，以及批量标记。 */
+const FILTERS: { value: ReviewFilter; label: string }[] = [
+  { value: 'all', label: '全部' }, { value: 'none', label: '未校验' }, { value: 'stale', label: '待复核' }]
+const filter = ref<ReviewFilter>('all')
+const reviewCounts = computed(() => {
+  const count = (state: string) => library.all.filter(doc => doc.review?.state === state).length
+  return { done: count('done'), none: count('none'), stale: count('stale') }
+})
+async function review(reviewed: boolean) {
+  const ids = [...selection.docs.value]
+  if (!ids.length) { ElMessage.info('所选目录里没有制度'); return }
+  await guard(async () => {
+    await api('/library/review', { method: 'PUT', body: JSON.stringify({ document_ids: ids, reviewed }) })
+    await library.load()
+    selection.clear()
+    ElMessage.success(`已将 ${ids.length} 份${reviewed ? '标为已校验' : '取消校验'}`)
+  })
+}
+
 /** 删除确认框的对象：单份制度、当前目录或批量勾选。 */
 const deleteTarget = ref<Selection | null>(null)
 /** 删除后：打开的制度被删了就打开原来排在它后面、仍在库里的一份。 */
@@ -204,7 +225,17 @@ onMounted(() => guard(() => library.load()))
               <el-button link type="danger" @click="deleteTarget = { document_ids: [], folder_ids: [folderId] }">删除</el-button>
             </template>
           </div>
+          <div v-if="!searched" class="review-progress" :title="`已人工校验 ${reviewCounts.done} 份，共 ${library.all.length} 份`">
+            <span>人工校验</span>
+            <el-progress :percentage="library.all.length ? reviewCounts.done / library.all.length * 100 : 0" :show-text="false" :stroke-width="6" status="success" />
+            <span class="count"><b>{{ reviewCounts.done }}</b>/{{ library.all.length }}</span>
+          </div>
           <div class="row select-row">
+            <div v-if="!searched" class="segmented filters" role="tablist" aria-label="按人工校验筛选">
+              <button v-for="item in FILTERS" :key="item.value" role="tab" :aria-selected="filter === item.value" :class="{ on: filter === item.value }" @click="filter = item.value">
+                {{ item.value === 'all' ? item.label : `${item.label} ${reviewCounts[item.value]}` }}
+              </button>
+            </div>
             <el-button v-if="!selecting" link type="primary" :icon="Select" @click="select(true)">选择</el-button>
             <el-button v-else link type="primary" class="done" @click="select(false)">完成</el-button>
           </div>
@@ -232,11 +263,11 @@ onMounted(() => guard(() => library.load()))
           <el-empty v-if="!library.documents.length" :image-size="80" description="没有找到匹配的制度，试试其他关键词" />
         </template>
         <LibraryTree
-          v-else :id="id" :folder-id="folderId" :selection="selecting ? selection : undefined"
+          v-else :id="id" :folder-id="folderId" :selection="selecting ? selection : undefined" :filter="auth.isStaff ? filter : undefined"
           @open="docId => emit('select', docId)" @focus="key => folderId = key"
         />
       </div>
-      <SelectionBar v-if="selecting" :selection="selection" @move="startMove('selection')" @remove="deleteTarget = selection.value.value" />
+      <SelectionBar v-if="selecting" :selection="selection" @review="review" @move="startMove('selection')" @remove="deleteTarget = selection.value.value" />
       <div v-else class="list-foot">
         {{ auth.isStaff ? '选中目录后上传，文件夹按原有层级放入该目录。上传前先查页数，可勾选要上传的文件；支持文字及扫描 PDF，单份不超过 20 MB，扫描页在本机识别，耗时较长。' : '制度由管理员维护，所有登录成员均可查询。' }}
       </div>
@@ -254,6 +285,7 @@ onMounted(() => guard(() => library.load()))
           <el-button v-if="auth.isStaff" size="small" :disabled="!opened" @click="startRename">改显示名</el-button>
           <el-button v-if="auth.isStaff" size="small" :disabled="!opened" @click="startMove('document')">移动</el-button>
           <el-button v-if="auth.isStaff" size="small" type="danger" plain :disabled="!opened" @click="deleteTarget = { document_ids: [id], folder_ids: [] }">删除</el-button>
+          <ReviewToggle v-if="auth.isStaff" :id="id" @open="docId => emit('select', docId)" />
         </header>
         <DocumentReader :key="id" :document-id="id" :page="page" @loaded="opened = $event" />
       </template>
@@ -290,7 +322,16 @@ onMounted(() => guard(() => library.load()))
 .folder-row .el-button + .el-button { margin-left: -2px; }
 /* 路径单独占一行，太长就换行；按钮在下一行，不会被挤掉。 */
 .folder-now { flex: 1 1 100%; min-width: 0; line-height: 1.6; word-break: break-all; }
-.select-row { justify-content: flex-end; margin-top: -4px; }
+.select-row { justify-content: space-between; margin-top: -4px; }
+/* 标题栏按钮多，窄时换行，标题至少留出能读的宽度。 */
+.pane-head { flex-wrap: wrap; }
+.pane-title { min-width: 220px; }
+.select-row > .el-button { margin-left: auto; }
+.filters button { padding: 3px 10px; font-size: var(--fs-xs); }
+.review-progress { display: flex; align-items: center; gap: 10px; font-size: var(--fs-xs); color: var(--text-2); }
+.review-progress .el-progress { flex: 1; }
+.review-progress .count { white-space: nowrap; }
+.review-progress b { color: var(--text); }
 .select-row .done { font-weight: 600; }
 .pick { height: auto; }
 .pick-all { margin: 2px 0 6px 12px; }

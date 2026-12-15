@@ -135,6 +135,7 @@ class Curation:
             "subfolders": plan.subfolders, "targets": plan.targets, "blocked": plan.blocked,
             "marked": await count_documents(session, ChunkMark.document_id, ids),
             "templated": await count_documents(session, FormTemplate.document_id, ids),
+            "reviewed": sum(1 for doc in plan.documents if doc.reviewed_at),
         }
         if dry_run:
             return summary
