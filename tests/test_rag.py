@@ -48,7 +48,7 @@ def test_detect_scanned_and_reject_encrypted_empty_and_broken_pdf():
     canvas.showPage()
     canvas.save()
     class Recognizer:
-        def extract_page(self, raw, number, view):
+        def extract_page(self, raw, number, view, digest):
             return [{"text": "扫描内容", "confidence": .99, "boxes": [None] * 4,
                      "polygon": [[10, 10], [90, 10], [90, 30], [10, 30]]}], []
 
@@ -58,7 +58,7 @@ def test_detect_scanned_and_reject_encrypted_empty_and_broken_pdf():
         extract_pages(scanned.getvalue())
 
     class FigureRecognizer:
-        def extract_page(self, raw, number, view):
+        def extract_page(self, raw, number, view, digest):
             return [{"text": "附件：院收款微信二维码", "confidence": .99, "boxes": [None] * 11,
                      "polygon": [[10, 10], [200, 10], [200, 30], [10, 30]]},
                     {"text": "推荐使用微信支付", "confidence": .99, "boxes": [None] * 8, "figure": True,

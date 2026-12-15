@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+import time
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -90,11 +91,18 @@ def new_document(title, filename, raw, snapshot, user_id, folder_id=None):
 class Library:
     async def prepare(self, filename, raw):
         """解析并计算向量，不写库；失败时不留下任何半成品。页数超过上传上限的直接拒绝。"""
+        title, snapshot, vectors, _ = await self.prepare_timed(filename, raw)
+        return title, snapshot, vectors
+
+    async def prepare_timed(self, filename, raw):
+        """同 prepare，另返回两段用时（秒）：解析（含扫描页识别）和切分、计算向量。"""
+        start = time.perf_counter()
         title, snapshot = await asyncio.to_thread(
             prepare_document, raw, filename, self.embeddings, self.ocr, self.max_pages,
         )
+        parsed = time.perf_counter()
         vectors = await asyncio.to_thread(self.embeddings.passages, snapshot["chunks"])
-        return title, snapshot, vectors
+        return title, snapshot, vectors, {"parse": parsed - start, "embed": time.perf_counter() - parsed}
 
     @staticmethod
     def store_index(session, document, snapshot, vectors):

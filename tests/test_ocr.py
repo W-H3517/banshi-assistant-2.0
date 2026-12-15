@@ -97,6 +97,22 @@ def test_paragraph_mapping_mixed_pages_and_long_paragraph_budget(tmp_path, monke
     embeddings.passages(chunks)
 
 
+def test_recognized_pages_are_cached_by_content_and_page(tmp_path, monkeypatch):
+    calls = fake_recognizer(monkeypatch)
+    raw = scanned_pdf(mixed=True)
+    cache = tmp_path / "ocr-cache.sqlite3"
+    first = parse_pdf(raw, LocalOCR(tmp_path, cache_path=cache))
+    assert len(calls) == 2
+    # 再解析同一份（新实例、同一缓存文件）：不再识别文字，结果与不用缓存完全相同。
+    again = parse_pdf(raw, LocalOCR(tmp_path, cache_path=cache))
+    assert len(calls) == 2 and again == first
+    calls.clear()
+    assert parse_pdf(raw, LocalOCR(tmp_path)) == first and len(calls) == 2
+    # 内容不同的 PDF 不会误用缓存。
+    parse_pdf(scanned_pdf(), LocalOCR(tmp_path, cache_path=cache))
+    assert len(calls) == 4
+
+
 def test_ocr_models_missing_never_download_during_request(tmp_path, monkeypatch):
     def no_network(*args, **kwargs):
         pytest.fail('request must not download models')
@@ -158,7 +174,8 @@ def test_ocr_failure_and_embedding_failure_leave_no_partial_data(tmp_path, monke
         def fail(*args):
             raise RuntimeError('embedding failure')
         monkeypatch.setattr(client.app.state.db.knowledge.embeddings, 'passages', fail)
-        assert client.post('/api/documents', files={'file': ('失败.pdf', raw)}).status_code == 503
+        # 换一份内容：同一份的识别结果（空白）已缓存，不会再交给新的识别器。
+        assert client.post('/api/documents', files={'file': ('失败.pdf', scanned_pdf(mixed=True))}).status_code == 503
         assert client.get('/api/documents').json() == before
         async def counts():
             async with client.app.state.db.sessions() as session:

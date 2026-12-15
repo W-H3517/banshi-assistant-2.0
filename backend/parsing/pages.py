@@ -1,5 +1,6 @@
 """PDF 校验与逐页提取：文字页保留表格网格，扫描页交给 OCR，输出统一的页面块。"""
 
+import hashlib
 import re
 from io import BytesIO
 from statistics import median
@@ -67,9 +68,10 @@ def native_blocks(page, info):
     return blocks
 
 
-def ocr_blocks(ocr, source, info):
-    """扫描页：表格区域按单元格网格输出表格块，印章上的字和图片区域里的字单独标出，其余 OCR 行作正文。source 为 PDF 内容或文件路径。"""
-    lines, tables = ocr.extract_page(source, info["number"], info["view_box"])
+def ocr_blocks(ocr, source, info, digest):
+    """扫描页：表格区域按单元格网格输出表格块，印章上的字和图片区域里的字单独标出，其余 OCR 行作正文。
+    source 为 PDF 内容或文件路径，digest 为其 SHA-256（识别结果按它缓存）。"""
+    lines, tables = ocr.extract_page(source, info["number"], info["view_box"], digest)
     blocks = [{"kind": "table", "bbox": table["bbox"], "method": "ocr", "confidence": None,
                "table_data": {"grid": table["grid"], "column_positions": table["column_positions"],
                               "method": "ocr"},
@@ -102,11 +104,12 @@ def number_blocks(info):
 def extract_pages(raw, ocr=None, max_pages=MAX_PAGES):
     """校验并逐页提取页面块：文字页直接提取，扫描页逐页 OCR；max_pages 为上传配置的页数上限。"""
     pages = read_pages(raw, max_pages)
+    digest = hashlib.sha256(raw).hexdigest()
     for info in pages:
         if info["ocr"]:
             if ocr is None:
                 raise InvalidPDF(f"第 {info['number']} 页为扫描页，需要使用 OCR 解析")
-            info["blocks"] = ocr_blocks(ocr, raw, info)
+            info["blocks"] = ocr_blocks(ocr, raw, info, digest)
         number_blocks(info)
     return pages
 
