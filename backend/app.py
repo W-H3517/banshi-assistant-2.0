@@ -3,13 +3,13 @@ import mimetypes
 import secrets
 import time
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 from sqlalchemy import delete, select
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
@@ -57,6 +57,7 @@ UserDep = Annotated[User, Depends(current_user)]
 SessionUserDep = Annotated[User, Depends(session_user)]
 # 账号不存在时也校验一次密码，响应快慢不暴露账号是否存在。
 DUMMY_HASH = password_hash(secrets.token_hex(8))
+MAX_SELECTION = 2000
 
 
 class Credentials(BaseModel):
@@ -74,8 +75,28 @@ class FolderBody(BaseModel):
     parent_id: str | None = None
 
 
-class DocumentMove(BaseModel):
-    folder_id: str | None = None
+class Selection(BaseModel):
+    """勾选的制度和目录：勾选目录代表它下面的全部内容，document_ids 是单独勾选的制度。"""
+
+    document_ids: list[str] = Field(default=[], max_length=MAX_SELECTION)
+    folder_ids: list[str] = Field(default=[], max_length=MAX_SELECTION)
+
+    @model_validator(mode="after")
+    def not_empty(self):
+        if not self.document_ids and not self.folder_ids:
+            raise ValueError("请先勾选要操作的制度或目录")
+        return self
+
+
+class Deletion(Selection):
+    """contents：勾选目录里的内容 keep 移到上一级（同名目录合并）、delete 一起删除；dry_run 只算不删。"""
+
+    contents: Literal["keep", "delete"] = "keep"
+    dry_run: bool = False
+
+
+class Move(Selection):
+    folder_id: str | None = None  # 目标目录，None 为根目录
 
 
 class DocumentTitle(BaseModel):
@@ -102,7 +123,7 @@ class Turn(BaseModel):
 
 
 async def folder_call(operation):
-    """目录相关操作的错误转为 HTTP：不存在 404，名称、重名、非空等 422。"""
+    """目录相关操作的错误转为 HTTP：不存在 404，名称、重名、正在上传等 422。"""
     try:
         return await operation
     except LookupError as exc:
@@ -258,16 +279,17 @@ def create_app(settings=None, *, agent_factory=create_agent):
         require_staff(user, "管理目录")
         return await folder_call(app.state.db.knowledge.update_folder(folder_id, body.name, body.parent_id))
 
-    @app.delete("/api/folders/{folder_id}")
-    async def delete_folder(folder_id: str, user: UserDep):
-        require_staff(user, "管理目录")
-        await folder_call(app.state.db.knowledge.delete_folder(folder_id))
-        return {"ok": True}
+    @app.post("/api/library/deletions")
+    async def delete_selection(body: Deletion, user: UserDep):
+        """删除勾选的制度和目录（单份、单个目录也走这里），返回删了多少；dry_run 时只返回会删多少。"""
+        require_staff(user, "删除制度")
+        return await folder_call(app.state.db.knowledge.delete_selection(
+            body.document_ids, body.folder_ids, body.contents == "keep", user.id, body.dry_run))
 
-    @app.patch("/api/documents/{document_id}")
-    async def move_document(document_id: str, body: DocumentMove, user: UserDep):
+    @app.post("/api/library/moves")
+    async def move_selection(body: Move, user: UserDep):
         require_staff(user, "移动制度")
-        await folder_call(app.state.db.knowledge.move_document(document_id, body.folder_id))
+        await folder_call(app.state.db.knowledge.move_selection(body.document_ids, body.folder_ids, body.folder_id))
         return {"ok": True}
 
     @app.put("/api/documents/{document_id}/title")
@@ -335,13 +357,6 @@ def create_app(settings=None, *, agent_factory=create_agent):
         if batch is None:
             raise HTTPException(404, "上传记录不存在")
         return batch
-
-    @app.delete("/api/documents/{document_id}")
-    async def delete_document(document_id: str, user: UserDep):
-        require_staff(user, "删除制度")
-        if not await app.state.db.knowledge.delete_document(document_id):
-            raise HTTPException(404, "制度不存在")
-        return {"ok": True}
 
     @app.get("/api/documents/{document_id}")
     async def document(document_id: str, user: UserDep):

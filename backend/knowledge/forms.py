@@ -88,7 +88,7 @@ class Forms:
         return chosen
 
 
-async def delete_templates(session, document_id):
-    """删除文档时一并删除它的模板和操作记录。"""
-    await session.execute(delete(FormTemplateEvent).where(FormTemplateEvent.document_id == document_id))
-    await session.execute(delete(FormTemplate).where(FormTemplate.document_id == document_id))
+async def delete_templates(session, document_ids):
+    """删除文档时一并删除它们的模板和操作记录。"""
+    await session.execute(delete(FormTemplateEvent).where(FormTemplateEvent.document_id.in_(document_ids)))
+    await session.execute(delete(FormTemplate).where(FormTemplate.document_id.in_(document_ids)))

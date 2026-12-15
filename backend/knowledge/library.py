@@ -1,4 +1,4 @@
-"""资料库维护：上传、删除、初始资料与重置，以及派生索引的保存和版本检查。"""
+"""资料库维护：上传、初始资料，派生索引的保存和版本检查，以及删除制度时清理派生数据。"""
 
 import asyncio
 import hashlib
@@ -58,6 +58,15 @@ def split_display(chunk, units):
         if content.startswith(lead):
             return lead.strip(), content[len(lead):]
     return "", content
+
+
+async def purge_documents(session, document_ids):
+    """删除一批制度及其派生数据（片段标记、填表模板、检索片段、索引）；由调用方持维护锁并提交。"""
+    await delete_marks(session, document_ids)
+    await delete_templates(session, document_ids)
+    await session.execute(delete(Chunk).where(Chunk.document_id.in_(document_ids)))
+    await session.execute(delete(DocumentIndex).where(DocumentIndex.document_id.in_(document_ids)))
+    await session.execute(delete(Document).where(Document.id.in_(document_ids)))
 
 
 class DuplicateDocument(ValueError):
@@ -158,20 +167,6 @@ class Library:
                 raise DuplicateDocument(duplicate_message(await self.location(session, existing)))
             if folder_id is not None and await session.get(Folder, folder_id) is None:
                 raise LookupError("目录不存在")
-
-    async def delete_document(self, document_id):
-        async with self.upload_lock, self.db.sessions() as session:
-            if await session.get(Document, document_id) is None:
-                return False
-            await delete_marks(session, document_id)
-            await delete_templates(session, document_id)
-            await session.execute(delete(Chunk).where(Chunk.document_id == document_id))
-            await session.execute(delete(DocumentIndex).where(
-                DocumentIndex.document_id == document_id))
-            await session.execute(delete(Document).where(Document.id == document_id))
-            await session.commit()
-        self.term_cache.clear()
-        return True
 
     async def documents(self, query=""):
         """资料列表；带关键词时按名称匹配优先，其后是正文命中的文件。"""

@@ -6,7 +6,7 @@ from backend.config import Settings
 from backend.db import ChunkMark
 from backend.reindex import rebuild
 from tests.pdf_helpers import make_pdf
-from tests.test_app import login
+from tests.test_app import delete_selection, login
 
 RAW = make_pdf([("片段标记测试办法\n第一条 出差住宿标准为每晚四百五十元。\n"
                  "第二条 市内交通费凭票据据实报销。\n第三条 培训期间伙食由主办方统一安排。")])
@@ -64,7 +64,7 @@ def test_exclude_flag_restore_permissions_and_history(tmp_path):
         assert mark(client, path, 999).status_code == 404
         # 删除文档时标记一并删除。
         mark(client, path, target["ordinal"], excluded=True)
-        assert client.delete(path).status_code == 200
+        assert delete_selection(client, [path.rsplit("/", 1)[1]]).status_code == 200
 
         async def remaining():
             async with client.app.state.db.sessions() as session:

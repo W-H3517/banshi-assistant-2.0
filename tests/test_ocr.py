@@ -16,7 +16,7 @@ from backend.indexing.chunks import build_chunks
 from backend.indexing.structure import build_structure
 from backend.parsing import parse_pdf
 from backend.parsing.ocr import LocalOCR, OCRUnavailable, model_paths
-from tests.test_app import login
+from tests.test_app import delete_selection, login
 
 
 def scanned_pdf(*, mixed=False):
@@ -139,7 +139,7 @@ def test_scanned_upload_preview_search_restart_and_delete(tmp_path, monkeypatch)
     with TestClient(create_app(settings)) as client:
         login(client)
         assert client.get(path+'/chunk-preview').json() == preview and len(calls) == 2
-        assert client.delete(path).status_code == 200
+        assert delete_selection(client, [document['id']]).status_code == 200
         async def check_deleted():
             async with client.app.state.db.sessions() as session:
                 assert await session.get(DocumentIndex, document['id']) is None

@@ -9,7 +9,7 @@ from backend.app import create_app
 from backend.config import Settings
 from backend.reindex import rebuild
 from tests import test_qwen4
-from tests.test_app import login
+from tests.test_app import delete_selection, login
 from tests.test_qwen4 import new_conversation, think_then_answer
 from tests.test_read_page import two_page_pdf
 
@@ -94,7 +94,7 @@ def test_template_checks_and_marks_stay(tmp_path):
         assert client.get("/api/form-templates").status_code == 403
         login(client)
         client.post(path + "/form-templates", json=FORM)
-        assert client.delete(path).status_code in (200, 204)
+        assert delete_selection(client, [path.rsplit("/", 1)[1]]).status_code == 200
         assert client.get("/api/form-templates").json() == []
 
 

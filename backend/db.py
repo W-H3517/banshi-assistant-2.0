@@ -108,6 +108,18 @@ class Document(Base):
     uploaded_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
 
 
+class DocumentEvent(Base):
+    """制度的管理记录（如删除）。document_id 不设外键，制度删除后记录仍在；title 存当时的位置和显示名。"""
+
+    __tablename__ = "document_events"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(index=True)
+    title: Mapped[str]
+    action: Mapped[str]
+    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[str] = mapped_column(default=now, index=True)
+
+
 class UploadBatch(Base):
     """一次批量上传；明细见 UploadItem。"""
 

@@ -161,11 +161,11 @@ async def mark_events(mark_id: str, request: Request, user: UserDep):
              "actor": names.get(e.actor_id, "系统")} for e in events]
 
 
-async def delete_marks(session, document_id):
-    """删除文档时一并删除它的标记和记录。"""
-    ids = select(ChunkMark.id).where(ChunkMark.document_id == document_id)
+async def delete_marks(session, document_ids):
+    """删除文档时一并删除它们的标记和记录。"""
+    ids = select(ChunkMark.id).where(ChunkMark.document_id.in_(document_ids))
     await session.execute(delete(ChunkMarkEvent).where(ChunkMarkEvent.mark_id.in_(ids)))
-    await session.execute(delete(ChunkMark).where(ChunkMark.document_id == document_id))
+    await session.execute(delete(ChunkMark).where(ChunkMark.document_id.in_(document_ids)))
 
 
 async def relink(session, document_id):

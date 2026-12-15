@@ -1,18 +1,20 @@
-"""资料库目录：新建、改名、移动、删除空目录，按上传文件夹的相对路径建目录，以及制度的显示名。"""
+"""资料库目录：新建、改名、移动，按上传文件夹的相对路径建目录，以及制度的显示名。
+
+删除目录和批量移动见 curation.py。
+"""
 
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from ..db import Document, Folder, UploadItem
+from ..db import Document, Folder
 
 MAX_NAME = 100
 MAX_TITLE = 200
-ACTIVE_UPLOADS = ("waiting", "queued", "parsing")
 
 
 class FolderError(ValueError):
-    """目录操作不成立：名称不合法、重名、移动成环、目录非空等。"""
+    """目录操作不成立：名称不合法、重名、移动成环、有文件正在上传到要删除的目录等。"""
 
 
 def clean_folder_name(name):
@@ -105,32 +107,6 @@ class Folders:
             folder.name, folder.parent_id = name, parent_id
             await session.commit()
             return public_folder(folder)
-
-    async def delete_folder(self, folder_id):
-        """只删除空目录：没有下级目录、制度，也没有正在上传到这里的文件。"""
-        async with self.upload_lock, self.db.sessions() as session:
-            folder = await session.get(Folder, folder_id)
-            if folder is None:
-                raise LookupError("目录不存在")
-            dirs = await session.scalar(select(func.count()).where(Folder.parent_id == folder_id))
-            docs = await session.scalar(select(func.count()).where(Document.folder_id == folder_id))
-            if dirs or docs:
-                parts = "、".join(filter(None, (docs and f"{docs} 份制度", dirs and f"{dirs} 个下级目录")))
-                raise FolderError(f"目录下还有 {parts}，不能删除，请先移走或删除")
-            if await session.scalar(select(UploadItem.id).where(
-                    UploadItem.folder_id == folder_id, UploadItem.status.in_(ACTIVE_UPLOADS)).limit(1)):
-                raise FolderError("有文件正在上传到该目录，请等上传和解析结束后再删除")
-            await session.delete(folder)
-            await session.commit()
-
-    async def move_document(self, document_id, folder_id):
-        async with self.upload_lock, self.db.sessions() as session:
-            document = await session.get(Document, document_id)
-            if document is None:
-                raise LookupError("制度不存在")
-            await require_folder(session, folder_id)
-            document.folder_id = folder_id
-            await session.commit()
 
     async def rename_document(self, document_id, title):
         """改显示名；原始文件名不变。留空恢复为原始文件名去掉 .pdf；同一目录下不能重名。"""
