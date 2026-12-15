@@ -12,10 +12,10 @@ export type Source = DocumentSource | ExperienceSource
  */
 export interface Tool {
   id: string; name: string; status: string; note?: string
-  input: { queries?: string[]; keywords?: string[]; columns?: string[]; query?: string; scope?: string; page?: number; question?: string }
+  input: { queries?: string[]; keywords?: string[]; columns?: string[]; query?: string; scope?: string; page?: number; pages?: number[]; question?: string }
   result?: {
     items?: number; documents?: number; experiences?: number; total?: number; rows?: number
-    title?: string; path?: string[]; pages?: number[]; experience?: string; answer?: string
+    title?: string; path?: string[]; pages?: number[]; images?: number; experience?: string; answer?: string
   }
 }
 /** note 只在生成中出现：模型开始调用工具时，已说的话从正文移到这里，工具步骤到达后再挂到该步上。 */

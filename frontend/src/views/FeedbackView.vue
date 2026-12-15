@@ -21,7 +21,7 @@ const route = useRoute()
 const router = useRouter()
 const library = useLibraryStore()
 const experiences = useExperienceStore()
-const toolLabel: Record<string, string> = { search_documents: '搜索正文', query_table: '查表格', ask_question: '询问用户' }
+const toolLabel: Record<string, string> = { search_documents: '搜索正文', query_table: '查表格', read_page: '看原页', ask_question: '询问用户' }
 
 const filters = reactive({
   rating: '' as '' | 'up' | 'down', reason: '' as '' | Reason, status: '' as '' | FeedbackStatus,

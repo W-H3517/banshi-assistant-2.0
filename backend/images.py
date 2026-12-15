@@ -1,4 +1,4 @@
-"""用户提问附带的图片：校验、压缩为 JPEG，并限制发给模型的张数。
+"""用户提问附带的图片：校验、压缩为 JPEG，并限制发给模型的张数（含看原页的页面图）。
 
 院内 vLLM（Qwen4）每个请求最多 5 张图片、请求体上限 50MB。前端已先压缩；这里统一再按同一上限处理，
 保证每张不超过 MAX_EDGE 像素、编码后不超过约 3MB，5 张合计远低于请求体上限。"""
@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from PIL import Image, ImageOps, UnidentifiedImageError
-from pydantic_ai.messages import BinaryContent, ModelRequest, UserPromptPart
+from pydantic_ai.messages import BinaryContent, ModelRequest, ToolReturnPart, UserPromptPart
 
 # 一次提问最多附带的图片数，也是每次请求模型时上下文里保留的图片数（服务端每请求上限 5 张）。
 MAX_IMAGES = 5
@@ -84,15 +84,34 @@ def find_image(messages, identifier):
     return None
 
 
+def may_hold_images(part):
+    """可能带图片的部分：用户提问（用户上传的图）和工具返回（看原页的页面图）。"""
+    return isinstance(part, UserPromptPart | ToolReturnPart) and isinstance(part.content, list)
+
+
+def turn_image_count(messages):
+    """本轮（最近一次用户提问起）已经在上下文里的图片张数；一轮内每次请求都会重发这些图片。"""
+    count = 0
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest):
+            count += sum(1 for part in message.parts if may_hold_images(part)
+                         for item in part.content if is_image(item))
+            if any(isinstance(part, UserPromptPart) for part in message.parts):
+                break
+    return count
+
+
 def limit_images(messages, keep=MAX_IMAGES):
-    """只保留最近 keep 张图片随请求发送，更早的换成文字占位；没有超出时原样返回。"""
+    """只保留最近 keep 张图片随请求发送，更早的用户图片换成文字占位；没有超出时原样返回。
+
+    看原页的页面图也计数：它们只出现在当轮，且看原页已按名额限量，所以被换掉的只会是早前轮次的用户图片。"""
     seen = 0
     result = []
     for message in reversed(messages):
         if isinstance(message, ModelRequest):
             parts = []
             for part in message.parts:
-                if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
+                if may_hold_images(part):
                     content = []
                     for item in reversed(part.content):
                         if is_image(item):

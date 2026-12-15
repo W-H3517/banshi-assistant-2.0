@@ -168,7 +168,7 @@ def test_agent_search_and_sources(tmp_path):
         body = json.loads(request.content)
         requests.append(body)
         names = {t["function"]["name"] for t in body["tools"]}
-        assert names == {"ask_question", "search_documents", "query_table"}
+        assert names == {"ask_question", "search_documents", "query_table", "read_page"}
         assert "locate_document_structure" not in json.dumps(body["messages"])
         # 首次请求模型前已用用户原话检索过一次。
         previous = json.loads(body["messages"][-1]["content"])
