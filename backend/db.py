@@ -126,18 +126,19 @@ class DocumentEvent(Base):
 
 
 class UploadBatch(Base):
-    """一次批量上传；明细见 UploadItem。"""
+    """一次批量上传（kind 为 upload），或一次在知识库里选中重建索引（kind 为 reindex）；明细见 UploadItem。"""
 
     __tablename__ = "upload_batches"
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[str] = mapped_column(default=now)
+    kind: Mapped[str] = mapped_column(default="upload")
 
 
 class UploadItem(Base):
-    """批量上传中的一份文件。
+    """批量上传中的一份文件，或重建批次中的一份制度（document_id 在登记时就有，没有暂存文件）。
 
-    status：waiting 等待浏览器上传、queued 已收到待解析、parsing 解析中、done 已入库、
+    status：waiting 等待浏览器上传、queued 已收到待解析、parsing 解析中、done 已入库（重建批次为已重建）、
     skipped 内容已在库中、failed 失败（message 为原因）。收到的原文件暂存在
     data/app/uploads/<id>.pdf，入库或跳过后删除，失败的保留到重试或记录被清理。
     folder_id、document_id 只作记录，不设外键：目录或文档删除后记录仍保留。
@@ -367,6 +368,7 @@ ADDED_COLUMNS = {
     "index_chunks": {"excluded": "BOOLEAN NOT NULL DEFAULT 0"},
     "documents": {"reviewed_at": "VARCHAR", "reviewed_by": "VARCHAR",
                   "reviewed_generation": "VARCHAR"},
+    "upload_batches": {"kind": "VARCHAR NOT NULL DEFAULT 'upload'"},
 }
 
 

@@ -3,7 +3,7 @@ import sqlite3
 
 from backend import preflight
 from backend.config import Settings
-from backend.indexing import INDEX_VERSION
+from backend.indexing import COMPATIBLE_VERSIONS, INDEX_VERSION
 
 
 def database(path, rows):
@@ -18,11 +18,18 @@ def database(path, rows):
 
 def test_stale_indexes_list_files_and_reindex_command(tmp_path):
     database(tmp_path / "banshi.sqlite3", [("现行办法", INDEX_VERSION), ("旧办法", "heading-body-v5"),
-                                           ("未建索引", None)])
-    problems = preflight.check_index(tmp_path)
+                                           ("未建索引", None), ("兼容办法", sorted(COMPATIBLE_VERSIONS)[0])])
+    problems, warnings = preflight.check_index(tmp_path)
     assert len(problems) == 1
     assert "旧办法（heading-body-v5）" in problems[0] and "未建索引（没有索引）" in problems[0]
-    assert "现行办法" not in problems[0] and preflight.REINDEX in problems[0]
+    assert "现行办法" not in problems[0] and "兼容办法" not in problems[0] and preflight.REINDEX in problems[0]
+    assert warnings == [preflight.outdated_message(1)]
+
+
+def test_compatible_old_index_only_warns(tmp_path):
+    database(tmp_path / "banshi.sqlite3", [("现行办法", INDEX_VERSION), ("兼容办法", sorted(COMPATIBLE_VERSIONS)[0])])
+    problems, warnings = preflight.check_index(tmp_path)
+    assert problems == [] and "1 份" in warnings[0] and "旧版索引" in warnings[0]
 
 
 def test_database_before_folders_must_be_moved_away(tmp_path):
@@ -30,14 +37,14 @@ def test_database_before_folders_must_be_moved_away(tmp_path):
         db.execute("create table documents (id text, title text)")
     problems = preflight.check_schema(tmp_path)
     assert len(problems) == 1 and "旧版结构" in problems[0] and "banshi.sqlite3-wal" in problems[0]
-    assert preflight.check_index(tmp_path) == []
+    assert preflight.check_index(tmp_path) == ([], [])
 
 
 def test_current_or_missing_database_passes(tmp_path):
     assert preflight.check_schema(tmp_path) == []
-    assert preflight.check_index(tmp_path) == []
+    assert preflight.check_index(tmp_path) == ([], [])
     database(tmp_path / "banshi.sqlite3", [("现行办法", INDEX_VERSION)])
-    assert preflight.check_index(tmp_path) == [] and preflight.check_schema(tmp_path) == []
+    assert preflight.check_index(tmp_path) == ([], []) and preflight.check_schema(tmp_path) == []
 
 
 def test_missing_models_and_packages_and_busy_port(tmp_path, monkeypatch):

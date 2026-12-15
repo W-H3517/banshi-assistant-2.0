@@ -3,9 +3,10 @@ from sqlalchemy import select
 
 from backend.app import create_app
 from backend.config import Settings
-from backend.db import ChunkMark, DocumentEvent, User
+from backend.db import Chunk, ChunkMark, DocumentEvent, DocumentIndex, User
+from backend.indexing import INDEX_VERSION
 from backend.reindex import rebuild
-from tests.test_app import delete_selection, login
+from tests.test_app import delete_selection, login, wait_uploads
 
 
 def folder(client, name, parent=None):
@@ -98,6 +99,17 @@ def test_selection_checks(tmp_path):
         assert tree(client)["B"] == [] and doc in tree(client)[""]
 
 
+async def alter_chunk(db, document_id):
+    async with db.sessions.begin() as session:
+        chunk = await session.scalar(select(Chunk).where(Chunk.document_id == document_id).order_by(Chunk.ordinal))
+        chunk.content += "（旧规则）"
+
+
+async def set_version(db, document_id, version):
+    async with db.sessions.begin() as session:
+        (await session.get(DocumentIndex, document_id)).version = version
+
+
 def test_review_marks_then_goes_stale_after_reindex(tmp_path):
     settings = Settings(data_dir=tmp_path)
     with TestClient(create_app(settings)) as client:
@@ -121,6 +133,11 @@ def test_review_marks_then_goes_stale_after_reindex(tmp_path):
         assert client.put("/api/library/review", json={"document_ids": [first], "reviewed": True}).status_code == 403
 
         login(client)
+        # 切分与原来完全相同：校验记到新索引代号上，仍是已校验。
+        client.portal.call(rebuild, client.app.state.db, settings)
+        assert reviews()[first]["state"] == "done"
+        # 切分变了（这里改掉库里一个片段的文字来模拟旧规则的结果）：变成待复核。
+        client.portal.call(alter_chunk, client.app.state.db, first)
         client.portal.call(rebuild, client.app.state.db, settings)
         assert reviews()[first]["state"] == "stale"
 
@@ -128,3 +145,70 @@ def test_review_marks_then_goes_stale_after_reindex(tmp_path):
             async with client.app.state.db.sessions() as session:
                 return sorted(e.action for e in await session.scalars(select(DocumentEvent)))
         assert client.portal.call(actions) == ["review", "review", "unreview"]
+
+
+def test_outdated_index_rebuilt_in_app(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        login(client)
+        db = client.app.state.db
+        first, second, third = sorted(doc["id"] for doc in client.get("/api/documents").json())
+        assert client.put("/api/library/review", json={"document_ids": [first, second], "reviewed": True}).status_code == 200
+        # 可兼容的旧版：照常使用，列表里标出 outdated。
+        client.portal.call(set_version, db, first, "cited-articles-v12")
+        client.portal.call(set_version, db, second, "cited-articles-v12")
+        client.portal.call(alter_chunk, db, second)
+        client.portal.call(db.knowledge.check_index)
+
+        def listed():
+            return {doc["id"]: doc for doc in client.get("/api/documents").json()}
+        assert {key for key, doc in listed().items() if doc["outdated"]} == {first, second}
+
+        async def chunk_ids():
+            async with db.sessions() as session:
+                return set(await session.scalars(select(Chunk.id).where(Chunk.document_id.in_([first, second, third]))))
+        before = client.portal.call(chunk_ids)
+
+        login(client, "alice")
+        assert "outdated" not in client.get("/api/documents").json()[0]
+        assert client.post("/api/library/reindex", json={"document_ids": [first]}).status_code == 403
+        login(client)
+        assert client.post("/api/library/reindex", json={"document_ids": ["missing"]}).status_code == 404
+
+        batch = client.post("/api/library/reindex", json={"document_ids": [first, second, first]})
+        assert batch.status_code == 201 and batch.json()["kind"] == "reindex" and batch.json()["total"] == 2
+        wait_uploads(client)
+        result = client.get(f"/api/document-batches/{batch.json()['id']}").json()
+        assert [item["status"] for item in result["items"]] == ["done", "done"]
+        assert "切分与原来相同" in result["items"][0]["message"] and "切分有变化" in result["items"][1]["message"]
+        docs = listed()
+        assert not any(doc["outdated"] for doc in docs.values())
+        assert docs[first]["review"]["state"] == "done" and docs[second]["review"]["state"] == "stale"
+        after = client.portal.call(chunk_ids)
+        # 只换了所选两份的片段，第三份不动。
+        third_ids = before & after
+        assert third_ids and len(before - after) and len(after - before)
+
+        async def versions():
+            async with db.sessions() as session:
+                return set(await session.scalars(select(DocumentIndex.version)))
+        assert client.portal.call(versions) == {INDEX_VERSION}
+
+
+def test_reindex_command_only_outdated(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        login(client)
+        db = client.app.state.db
+        first, *rest = sorted(doc["id"] for doc in client.get("/api/documents").json())
+
+        async def generations():
+            async with db.sessions() as session:
+                return dict((await session.execute(select(DocumentIndex.document_id, DocumentIndex.generation))).all())
+        client.portal.call(set_version, db, first, "short-ids-v10")
+        before = client.portal.call(generations)
+        client.portal.call(rebuild, db, settings, True)
+        after = client.portal.call(generations)
+        assert before[first] != after[first] and all(before[key] == after[key] for key in rest)
+        client.portal.call(rebuild, db, settings, True)
+        assert client.portal.call(generations) == after

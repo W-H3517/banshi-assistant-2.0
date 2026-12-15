@@ -46,6 +46,7 @@ from .feedback import router as feedback_router
 from .feedback import user_feedback
 from .forms import router as forms_router
 from .images import MAX_IMAGES, find_image, prepare_images
+from .indexing import INDEX_VERSION
 from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
 from .marks import router as marks_router
@@ -98,6 +99,10 @@ class Deletion(Selection):
 class ReviewBody(BaseModel):
     document_ids: list[str] = Field(min_length=1, max_length=MAX_SELECTION)
     reviewed: bool
+
+
+class ReindexBody(BaseModel):
+    document_ids: list[str] = Field(min_length=1, max_length=MAX_SELECTION)
 
 
 class Move(Selection):
@@ -257,14 +262,16 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.get("/api/documents")
     async def documents(user: UserDep, q: str = ""):
-        """资料列表；管理员看到的每份另带人工校验状态 review。"""
+        """资料列表；管理员看到的每份另带人工校验状态 review，以及索引是否为旧版切分规则建立（outdated）。"""
         try:
             documents = await app.state.db.knowledge.documents(q)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         if is_staff(user):
             reviews = await app.state.db.knowledge.reviews()
-            documents = [{**doc, "review": reviews[doc["id"]]} for doc in documents]
+            versions = await app.state.db.knowledge.index_versions()
+            documents = [{**doc, "review": reviews[doc["id"]], "outdated": versions[doc["id"]] != INDEX_VERSION}
+                         for doc in documents]
         return documents
 
     @app.get("/api/upload-settings")
@@ -359,6 +366,15 @@ def create_app(settings=None, *, agent_factory=create_agent):
     async def retry_batch(batch_id: str, user: UserDep):
         require_staff(user, "上传制度")
         return {"count": await app.state.uploads.retry(batch_id)}
+
+    @app.post("/api/library/reindex", status_code=201)
+    async def reindex_documents(body: ReindexBody, user: UserDep):
+        """用库里保存的原 PDF 重建所选制度的索引：排进解析队列，返回的批次和上传批次一样查进度。"""
+        require_staff(user, "重建索引")
+        try:
+            return await app.state.uploads.create_reindex(user.id, body.document_ids)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from None
 
     @app.get("/api/document-batches")
     async def upload_batches(user: UserDep):

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 /**
  * 制度目录树：平时点制度打开、点目录选为当前目录；选择模式下每行可勾选，按住 Shift 连选。
- * 管理员另看到人工校验状态：制度后 ✓ 已校验或“待复核”，目录后“已校验/共几份”；可按状态筛选。
+ * 管理员另看到人工校验状态：制度后 ✓ 已校验或“待复核”，目录后“已校验/共几份”；索引按旧版规则建立的标“旧版”；可按状态筛选。
  */
 import { computed, ref, watch } from 'vue'
 import { Check, Document as DocumentIcon, Folder as FolderIcon } from '@element-plus/icons-vue'
 import { docTip } from '../documentTitle'
 import type { LibrarySelection } from '../librarySelection'
-import { buildTree, ROOT, type ReviewFilter, type TreeNode as Node } from '../libraryTree'
+import { buildTree, matches, ROOT, type ReviewFilter, type TreeNode as Node } from '../libraryTree'
 import { useLibraryStore } from '../stores/library'
 
 const props = defineProps<{
@@ -23,7 +23,7 @@ const emit = defineEmits<{ open: [id: string]; focus: [folderId: string | null] 
 const library = useLibraryStore()
 const reviewing = computed(() => !!props.filter)
 const tree = computed(() => buildTree(library.folders, library.all,
-  props.filter && props.filter !== 'all' ? doc => doc.review?.state === props.filter : undefined))
+  props.filter && props.filter !== 'all' ? doc => matches(doc, props.filter!) : undefined))
 /** 目录 ID → [已校验份数, 共几份]，含各级下级目录。 */
 const tally = computed(() => {
   const counts = new Map<string, [number, number]>()
@@ -122,6 +122,7 @@ function click(node: Node, _: unknown, __: unknown, event: MouseEvent) {
           <template v-if="reviewing">
             <el-icon v-if="data.doc.review?.state === 'done'" class="reviewed" title="已人工校验"><Check /></el-icon>
             <span v-else-if="data.doc.review?.state === 'stale'" class="stale" title="校验后重建过索引，切分可能变了">待复核</span>
+            <span v-if="data.doc.outdated" class="outdated" title="索引按旧版切分规则建立，可以照常使用；选中后可重建">旧版</span>
           </template>
           {{ data.doc.page_count }} 页
         </span>
@@ -143,6 +144,7 @@ function click(node: Node, _: unknown, __: unknown, event: MouseEvent) {
 .tree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-meta { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; font-size: var(--fs-xs); color: var(--text-3); }
 .reviewed { color: var(--success); font-size: 14px; }
+.outdated { margin-left: 4px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius-s); color: var(--text-2); font-size: 11px; line-height: 18px; }
 .stale { padding: 0 6px; border-radius: var(--radius-s); background: var(--warn-soft); color: var(--warn); font-size: 11px; line-height: 18px; }
 .pick { height: auto; margin-right: 2px; }
 </style>

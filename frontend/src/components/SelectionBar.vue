@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import type { LibrarySelection } from '../librarySelection'
 
 const props = defineProps<{ selection: LibrarySelection }>()
-defineEmits<{ review: [reviewed: boolean]; move: []; remove: [] }>()
+defineEmits<{ review: [reviewed: boolean]; reindex: []; move: []; remove: [] }>()
 const summary = computed(() => {
   const docs = props.selection.docs.value.size
   const dirs = props.selection.value.value.folder_ids.length
@@ -21,6 +21,7 @@ const summary = computed(() => {
     <div class="bar-actions">
       <el-button size="small" :disabled="selection.empty.value" @click="$emit('review', true)">标为已校验</el-button>
       <el-button size="small" :disabled="selection.empty.value" @click="$emit('review', false)">取消校验</el-button>
+      <el-button size="small" :disabled="selection.empty.value" title="用库里保存的原 PDF 按当前切分规则重新解析" @click="$emit('reindex')">重建索引</el-button>
       <el-button size="small" :disabled="selection.empty.value" @click="$emit('move')">移动到…</el-button>
       <el-button size="small" type="danger" :disabled="selection.empty.value" @click="$emit('remove')">删除</el-button>
     </div>

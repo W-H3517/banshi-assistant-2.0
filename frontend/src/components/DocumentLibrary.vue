@@ -12,6 +12,7 @@ import type { ReviewFilter } from '../libraryTree'
 import { useAuthStore } from '../stores/auth'
 import { useLibraryStore } from '../stores/library'
 import type { DeletionSummary } from './DeleteDialog.vue'
+import type { Batch } from './FolderUpload.vue'
 import type FolderUploadComponent from './FolderUpload.vue'
 import LibraryTree from './LibraryTree.vue'
 
@@ -113,12 +114,16 @@ async function renameFolder() {
 }
 /** 人工校验：进度、按状态筛选目录树，以及批量标记。 */
 const FILTERS: { value: ReviewFilter; label: string }[] = [
-  { value: 'all', label: '全部' }, { value: 'none', label: '未校验' }, { value: 'stale', label: '待复核' }]
+  { value: 'all', label: '全部' }, { value: 'none', label: '未校验' }, { value: 'stale', label: '待复核' },
+  { value: 'outdated', label: '旧版索引' }]
 const filter = ref<ReviewFilter>('all')
 const reviewCounts = computed(() => {
   const count = (state: string) => library.all.filter(doc => doc.review?.state === state).length
-  return { done: count('done'), none: count('none'), stale: count('stale') }
+  return { done: count('done'), none: count('none'), stale: count('stale'), outdated: library.all.filter(doc => doc.outdated).length }
 })
+/** “旧版索引”只在有旧版索引（或正筛选它）时显示。 */
+const filters = computed(() => FILTERS.filter(item => item.value !== 'outdated' || reviewCounts.value.outdated || filter.value === 'outdated'))
+watch(() => reviewCounts.value.outdated, count => { if (!count && filter.value === 'outdated') filter.value = 'all' })
 async function review(reviewed: boolean) {
   const ids = [...selection.docs.value]
   if (!ids.length) { ElMessage.info('所选目录里没有制度'); return }
@@ -127,6 +132,23 @@ async function review(reviewed: boolean) {
     await library.load()
     selection.clear()
     ElMessage.success(`已将 ${ids.length} 份${reviewed ? '标为已校验' : '取消校验'}`)
+  })
+}
+
+/** 重建所选制度的索引：排进解析队列，进度和上传一起显示；完成后切分有变化的已校验制度变成待复核。 */
+async function reindex() {
+  const ids = [...selection.docs.value]
+  if (!ids.length) { ElMessage.info('所选目录里没有制度'); return }
+  try {
+    await ElMessageBox.confirm(
+      `用库里保存的原 PDF，按当前切分规则重新解析这 ${ids.length} 份制度。扫描页要重新识别，耗时较长；解析在后台排队进行，期间照常可以提问。` +
+      '片段标记会自动重新挂上；已校验的制度切分有变化时会变成“待复核”，切分没变的保持已校验。',
+      '重建索引', { confirmButtonText: `重建 ${ids.length} 份`, cancelButtonText: '取消' })
+  } catch { return }
+  await guard(async () => {
+    const batch = await api<Batch>('/library/reindex', { method: 'POST', body: JSON.stringify({ document_ids: ids }) })
+    uploader.value?.track(batch)
+    selection.clear()
   })
 }
 
@@ -232,7 +254,7 @@ onMounted(() => guard(() => library.load()))
           </div>
           <div class="row select-row">
             <div v-if="!searched" class="segmented filters" role="tablist" aria-label="按人工校验筛选">
-              <button v-for="item in FILTERS" :key="item.value" role="tab" :aria-selected="filter === item.value" :class="{ on: filter === item.value }" @click="filter = item.value">
+              <button v-for="item in filters" :key="item.value" role="tab" :aria-selected="filter === item.value" :class="{ on: filter === item.value }" @click="filter = item.value">
                 {{ item.value === 'all' ? item.label : `${item.label} ${reviewCounts[item.value]}` }}
               </button>
             </div>
@@ -267,7 +289,7 @@ onMounted(() => guard(() => library.load()))
           @open="docId => emit('select', docId)" @focus="key => folderId = key"
         />
       </div>
-      <SelectionBar v-if="selecting" :selection="selection" @review="review" @move="startMove('selection')" @remove="deleteTarget = selection.value.value" />
+      <SelectionBar v-if="selecting" :selection="selection" @review="review" @reindex="reindex" @move="startMove('selection')" @remove="deleteTarget = selection.value.value" />
       <div v-else class="list-foot">
         {{ auth.isStaff ? '选中目录后上传，文件夹按原有层级放入该目录。上传前先查页数，可勾选要上传的文件；支持文字及扫描 PDF，单份不超过 20 MB，扫描页在本机识别，耗时较长。' : '制度由管理员维护，所有登录成员均可查询。' }}
       </div>
