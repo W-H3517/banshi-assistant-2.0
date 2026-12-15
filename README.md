@@ -82,7 +82,8 @@ uv run --locked python -m backend
 | --- | --- |
 | 缺少依赖 | 先停止正在运行的后端，再 `uv sync --locked`（切换分支后常见） |
 | 嵌入模型或 OCR、版面、表格识别模型未准备 | `uv run --locked python -m backend.prepare` |
-| 检索索引与当前程序的索引版本不一致（列出文件） | 停止后端，运行 `uv run --locked python -m backend.reindex`，用库中保存的原 PDF 重建全部索引（文档 ID、账号、会话、经验保留；含扫描件时需几分钟），完成后再启动 |
+| 检索索引与当前程序的索引版本不兼容，必须全量重建（列出文件） | 停止后端，运行 `uv run --locked python -m backend.reindex`，用库中保存的原 PDF 重建全部索引（文档 ID、账号、会话、经验保留；含扫描件时需几分钟），完成后再启动 |
+| 提醒：有 N 份制度的索引是按旧版切分规则建立的 | 不影响启动和使用。管理员在知识库里筛选“旧版索引”，进入选择模式勾选后点“重建索引”，后台逐份重建；也可以停后端运行 `backend.reindex --outdated` 一次重建全部旧版 |
 | 端口 8000 已被占用 | 已有后端在运行：在原终端 `Ctrl+C`；不确定时 `netstat -ano \| findstr :8000` 查进程 |
 
 其他情况：

@@ -67,10 +67,8 @@ def check_schema(data_dir):
             "移走备份或删除，再启动：程序会新建空库并导入三份模拟制度，账号恢复为默认演示账号。")]
 
 
-def stale_indexes(database):
-    """运行库中没有索引或索引版本与当前程序不一致的文件：[(标题, 现有版本或 None)]。"""
-    from .indexing import INDEX_VERSION
-
+def index_versions(database):
+    """运行库中每份制度的索引版本：[(标题, 版本或 None)]，没有索引的为 None。"""
     if not database.exists():
         return []
     with closing(sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True)) as db:
@@ -79,15 +77,38 @@ def stale_indexes(database):
             return []
         if "document_indexes" not in tables:
             return [(title, None) for title, in db.execute("select title from documents")]
-        rows = db.execute("select d.title, i.version from documents d "
+        return db.execute("select d.title, i.version from documents d "
                           "left join document_indexes i on i.document_id = d.id").fetchall()
-    return [(title, version) for title, version in rows if version != INDEX_VERSION]
+
+
+def incompatible(versions):
+    """当前程序用不了的索引（没有索引，或既不是当前版本也不在可兼容的旧版里）。"""
+    from .indexing import COMPATIBLE_VERSIONS, INDEX_VERSION
+
+    return [(title, version) for title, version in versions
+            if version != INDEX_VERSION and version not in COMPATIBLE_VERSIONS]
+
+
+def stale_indexes(database):
+    """必须重建才能启动的文件：[(标题, 现有版本或 None)]。"""
+    return incompatible(index_versions(database))
+
+
+def outdated_count(versions):
+    from .indexing import COMPATIBLE_VERSIONS
+
+    return sum(version in COMPATIBLE_VERSIONS for _, version in versions)
+
+
+def outdated_message(count):
+    return (f"有 {count} 份制度的索引是按旧版切分规则建立的，可以正常使用；"
+            "管理员可在知识库里筛选“旧版索引”，选中后重建。")
 
 
 def stale_message(stale):
     from .indexing import INDEX_VERSION
 
-    lines = [f"有 {len(stale)} 份制度的检索索引与当前程序的索引版本（{INDEX_VERSION}）不一致："]
+    lines = [f"有 {len(stale)} 份制度的检索索引与当前程序的索引版本（{INDEX_VERSION}）不兼容，必须全量重建："]
     lines += [f"  - {title}（{version or '没有索引'}）" for title, version in stale[:LISTED]]
     if len(stale) > LISTED:
         lines.append(f"  - 另有 {len(stale) - LISTED} 份")
@@ -97,10 +118,13 @@ def stale_message(stale):
 
 
 def check_index(data_dir):
-    if old_schema(data_dir / "banshi.sqlite3"):
-        return []
-    stale = stale_indexes(data_dir / "banshi.sqlite3")
-    return [stale_message(stale)] if stale else []
+    """返回 (不通过项, 提醒)：不兼容的索引拦下启动，可兼容的旧版只提醒。"""
+    database = data_dir / "banshi.sqlite3"
+    if old_schema(database):
+        return [], []
+    versions = index_versions(database)
+    stale, outdated = incompatible(versions), outdated_count(versions)
+    return [stale_message(stale)] if stale else [], [outdated_message(outdated)] if outdated else []
 
 
 def check_port(host=HOST, port=PORT):
@@ -148,9 +172,10 @@ def run(settings, host=HOST, https=False):
     problems = check_packages()
     if problems:
         return problems, []
+    index_problems, warnings = check_index(settings.data_dir)
     problems = (check_models(settings.model_cache_dir) + check_schema(settings.data_dir)
-                + check_index(settings.data_dir) + check_port(host))
+                + index_problems + check_port(host))
     if not https:
-        return problems, []
-    cert_problems, warnings = check_cert(settings.data_dir)
-    return problems + check_port(host, HTTPS_PORT) + cert_problems, warnings
+        return problems, warnings
+    cert_problems, cert_warnings = check_cert(settings.data_dir)
+    return problems + check_port(host, HTTPS_PORT) + cert_problems, warnings + cert_warnings

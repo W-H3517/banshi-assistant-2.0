@@ -21,5 +21,10 @@ export function documentOrder(nodes: TreeNode[]): Document[] {
   return nodes.flatMap(node => node.doc ? [node.doc] : documentOrder(node.children ?? []))
 }
 
-/** 人工校验的筛选：全部、未校验、待复核（校验后重建过索引）。 */
-export type ReviewFilter = 'all' | 'none' | 'stale'
+/** 管理员的筛选：全部、未校验、待复核（校验后重建过索引）、旧版索引（按旧版切分规则建立）。 */
+export type ReviewFilter = 'all' | 'none' | 'stale' | 'outdated'
+
+/** 制度是否符合筛选条件。 */
+export function matches(doc: Document, filter: ReviewFilter) {
+  return filter === 'all' || (filter === 'outdated' ? !!doc.outdated : doc.review?.state === filter)
+}

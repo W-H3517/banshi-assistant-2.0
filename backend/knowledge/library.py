@@ -1,4 +1,4 @@
-"""资料库维护：上传、初始资料，派生索引的保存和版本检查，以及删除制度时清理派生数据。"""
+"""资料库维护：上传、初始资料，派生索引的保存、重建和版本检查，以及删除制度时清理派生数据。"""
 
 import asyncio
 import hashlib
@@ -18,8 +18,8 @@ from ..db import (
     User,
 )
 from ..indexing import INDEX_VERSION, prepare_document
-from ..marks import delete_marks, document_marks, on_template, user_names
-from ..preflight import stale_message
+from ..marks import delete_marks, document_marks, on_template, relink, user_names
+from ..preflight import incompatible, outdated_message, stale_message
 from .forms import delete_templates, public_template
 from .outline import normalize_label
 
@@ -107,14 +107,67 @@ class Library:
             detail={key: value for key, value in chunk.items() if key not in CHUNK_COLUMNS},
         ) for chunk, vector in zip(snapshot["chunks"], vectors, strict=True)])
 
+    async def replace_index(self, session, document, snapshot, vectors):
+        """在调用方的事务里用新解析结果替换一份制度的片段和索引，片段标记按正文重新挂上。
+
+        切分结果（各片段的文字和页码）与原来完全相同、且原来已人工校验的，校验记到新索引代号上，
+        不变成待复核。返回切分是否与原来相同。
+        """
+        old_generation = await session.scalar(select(DocumentIndex.generation).where(
+            DocumentIndex.document_id == document.id))
+        old_split = [(content, detail["pages"]) for content, detail in (await session.execute(
+            select(Chunk.content, Chunk.detail).where(Chunk.document_id == document.id)
+            .order_by(Chunk.ordinal))).all()]
+        await session.execute(delete(Chunk).where(Chunk.document_id == document.id))
+        await session.execute(delete(DocumentIndex).where(DocumentIndex.document_id == document.id))
+        document.preview = snapshot["chunks"][0]["content"][:160]
+        self.store_index(session, document, snapshot, vectors)
+        await session.flush()
+        await relink(session, document.id)
+        unchanged = old_split == [(chunk["content"], chunk["pages"]) for chunk in snapshot["chunks"]]
+        if unchanged and old_generation is not None and document.reviewed_generation == old_generation:
+            document.reviewed_generation = snapshot["generation"]
+        return unchanged
+
+    async def rebuild(self, document_id):
+        """后端运行中用库里的原 PDF 重建一份制度的索引：解析占解析队列，替换只在维护锁内的一个事务里。
+
+        返回新的片段数和切分是否与原来相同；制度已删除时报 LookupError。
+        """
+        async with self.db.sessions() as session:
+            row = (await session.execute(select(Document.filename, Document.original).where(
+                Document.id == document_id))).one_or_none()
+        if row is None:
+            raise LookupError("制度已删除")
+        async with self.parse_slots:
+            _, snapshot, vectors = await self.prepare(row.filename, row.original)
+        async with self.upload_lock, self.db.sessions() as session:
+            document = await session.get(Document, document_id)
+            if document is None:
+                raise LookupError("制度已删除")
+            unchanged = await self.replace_index(session, document, snapshot, vectors)
+            await session.commit()
+        self.term_cache.clear()
+        logger.info("索引已重建 document_id=%s chunks=%d unchanged=%s",
+                    document_id, document.chunk_count, unchanged)
+        return {"chunk_count": document.chunk_count, "unchanged": unchanged}
+
+    async def index_versions(self):
+        """制度 ID → 索引版本。"""
+        async with self.db.sessions() as session:
+            return dict((await session.execute(select(DocumentIndex.document_id, DocumentIndex.version))).all())
+
     async def check_index(self):
-        """启动兜底检查（正常由 backend.preflight 先查）：索引版本不符时中止，提示用脚本重建。"""
+        """启动兜底检查（正常由 backend.preflight 先查）：有不兼容的索引时中止，提示用脚本全量重建。"""
         async with self.db.sessions() as session:
             rows = (await session.execute(
                 select(Document.title, DocumentIndex.version).outerjoin(DocumentIndex))).all()
-        stale = [(title, version) for title, version in rows if version != INDEX_VERSION]
+        stale = incompatible(rows)
         if stale:
             raise ValueError(stale_message(stale))
+        outdated = sum(version != INDEX_VERSION for _, version in rows)
+        if outdated:
+            logger.warning(outdated_message(outdated))
 
     async def seed(self):
         async with self.db.sessions() as session:

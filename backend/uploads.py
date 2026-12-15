@@ -1,5 +1,6 @@
 """制度批量上传：先登记清单，浏览器再逐份上传，后台逐份解析入库
-（PARSE_WORKERS 大于 1 时同时解析多份）。
+（PARSE_WORKERS 大于 1 时同时解析多份）。在知识库里选中重建索引也走同一个队列：
+登记时就排队，用库里保存的原 PDF 重新解析，进度和上传批次一样查看。
 
 批次和每份的状态存在数据库里；收到的原文件暂存在 data/app/uploads/，入库后删除。
 服务重启后，已收到但没解析完的文件继续解析，还没收到的记为上传中断。
@@ -11,7 +12,7 @@ from pathlib import PurePosixPath
 
 from sqlalchemy import delete, select, update
 
-from .db import UploadBatch, UploadItem
+from .db import Document, UploadBatch, UploadItem
 from .knowledge import DuplicateDocument
 from .knowledge.folders import require_folder
 from .parsing import MAX_FILE_BYTES, InvalidPDF
@@ -66,7 +67,7 @@ def public_item(item):
 def public_batch(batch, items):
     counts = {status: sum(item.status == status for item in items)
               for status in ("waiting", "queued", "parsing", "done", "skipped", "failed")}
-    return {"id": batch.id, "created_at": batch.created_at, "items": [public_item(i) for i in items],
+    return {"id": batch.id, "kind": batch.kind, "created_at": batch.created_at, "items": [public_item(i) for i in items],
             **counts, "total": len(items), "finished": counts["queued"] + counts["parsing"] == 0}
 
 
@@ -130,6 +131,29 @@ class UploadQueue:
         await self.prune()
         return public_batch(batch, items)
 
+    async def create_reindex(self, user_id, document_ids):
+        """登记一批要重建索引的制度并直接排队；有制度不存在时报 LookupError。"""
+        document_ids = list(dict.fromkeys(document_ids))
+        if not document_ids:
+            raise ValueError("请至少选择一份制度")
+        async with self.knowledge.upload_lock, self.db.sessions.begin() as session:
+            documents = {doc.id: doc for doc in await session.scalars(
+                select(Document).where(Document.id.in_(document_ids)))}
+            if len(documents) != len(document_ids):
+                raise LookupError("有制度已被删除，请刷新后重新选择")
+            batch = UploadBatch(user_id=user_id, kind="reindex")
+            session.add(batch)
+            await session.flush()
+            items = [UploadItem(batch_id=batch.id, ordinal=ordinal, status="queued", document_id=key,
+                                path=await self.knowledge.location(session, documents[key]),
+                                folder_id=documents[key].folder_id)
+                     for ordinal, key in enumerate(document_ids)]
+            session.add_all(items)
+        for item in items:
+            self.pending.put_nowait(item.id)
+        await self.prune()
+        return public_batch(batch, items)
+
     async def receive(self, batch_id, item_id, raw):
         """收到一份文件：暂存到磁盘并排队解析。"""
         async with self.db.sessions.begin() as session:
@@ -151,12 +175,13 @@ class UploadQueue:
         return public_item(item)
 
     async def retry(self, batch_id):
-        """失败且原文件还在的重新排队；返回重新排队的份数。"""
+        """失败的重新排队（上传批次只限原文件还在的）；返回重新排队的份数。"""
         async with self.db.sessions.begin() as session:
+            batch = await session.get(UploadBatch, batch_id)
             items = list(await session.scalars(select(UploadItem).where(
                 UploadItem.batch_id == batch_id, UploadItem.status == "failed")
                 .order_by(UploadItem.ordinal)))
-            again = [item for item in items if self.file(item.id).exists()]
+            again = [item for item in items if batch.kind == "reindex" or self.file(item.id).exists()]
             for item in again:
                 item.status, item.message = "queued", ""
         for item in again:
@@ -209,20 +234,33 @@ class UploadQueue:
                 if claimed.rowcount != 1:
                     continue
                 item = await session.get(UploadItem, item_id)
-                user_id = (await session.get(UploadBatch, item.batch_id)).user_id
-                path, folder_id = item.path, item.folder_id
-            try:
-                raw = await asyncio.to_thread(self.file(item_id).read_bytes)
-                document = await self.knowledge.upload(clean_name(path), raw, user_id, folder_id)
-            except DuplicateDocument as exc:
-                values = {"status": "skipped", "message": str(exc)}
-            except Exception as exc:  # noqa: BLE001 - 单份失败不影响后续文件
-                values = {"status": "failed", "message": upload_failure(exc)[1]}
+                batch = await session.get(UploadBatch, item.batch_id)
+                path, folder_id, document_id = item.path, item.folder_id, item.document_id
+            if batch.kind == "reindex":
+                values = await self.reindex(document_id)
             else:
-                values = {"status": "done", "document_id": document["id"],
-                          "message": f"{document['page_count']} 页 · {document['chunk_count']} 个检索片段"}
+                values = await self.parse(item_id, path, batch.user_id, folder_id)
             if values["status"] != "failed":
                 self.file(item_id).unlink(missing_ok=True)
             async with self.db.sessions.begin() as session:
                 await session.execute(update(UploadItem).where(
                     UploadItem.id == item_id, UploadItem.status == "parsing").values(**values))
+
+    async def reindex(self, document_id):
+        try:
+            result = await self.knowledge.rebuild(document_id)
+        except Exception as exc:  # noqa: BLE001 - 单份失败不影响后续文件
+            return {"status": "failed", "message": upload_failure(exc)[1]}
+        same = "切分与原来相同" if result["unchanged"] else "切分有变化"
+        return {"status": "done", "message": f"{result['chunk_count']} 个检索片段，{same}"}
+
+    async def parse(self, item_id, path, user_id, folder_id):
+        try:
+            raw = await asyncio.to_thread(self.file(item_id).read_bytes)
+            document = await self.knowledge.upload(clean_name(path), raw, user_id, folder_id)
+        except DuplicateDocument as exc:
+            return {"status": "skipped", "message": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - 单份失败不影响后续文件
+            return {"status": "failed", "message": upload_failure(exc)[1]}
+        return {"status": "done", "document_id": document["id"],
+                "message": f"{document['page_count']} 页 · {document['chunk_count']} 个检索片段"}

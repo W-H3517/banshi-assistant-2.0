@@ -3,6 +3,7 @@
  * 制度上传：选文件或整个文件夹 → 浏览器预检页数 → 勾选 → 逐份上传 → 后台逐份解析。
  * 文件夹按原有层级放进目标目录下（同名目录合并）；上传记录存在服务端，重启后仍在。
  * 上一批还没解析完又开始新的一批时，后台按先后顺序排队解析，这里同时跟踪所有未结束的批次。
+ * 在知识库里选中重建索引也是一批（kind 为 reindex），排在同一个解析队列里，进度在这里一起显示。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElNotification, type TreeInstance } from 'element-plus'
@@ -25,11 +26,12 @@ interface Limits { max_pages: number; max_file_bytes: number; max_batch_files: n
  */
 interface Entry { path: string; file: File; pages: number; digest: string; note: string; status: 'checking' | 'ok' | 'pages' | 'large' | 'encrypted' | 'broken' | 'existing' | 'repeat' }
 interface TreeNode { key: string; label: string; entry?: Entry; children?: TreeNode[] }
-interface BatchItem { id: string; path: string; status: 'waiting' | 'queued' | 'parsing' | 'done' | 'skipped' | 'failed'; message: string; document_id: string | null }
-interface Batch { id: string; created_at: string; items: BatchItem[]; total: number; waiting: number; queued: number; parsing: number; done: number; skipped: number; failed: number; finished: boolean }
+export interface BatchItem { id: string; path: string; status: 'waiting' | 'queued' | 'parsing' | 'done' | 'skipped' | 'failed'; message: string; document_id: string | null }
+export interface Batch { id: string; kind: 'upload' | 'reindex'; created_at: string; items: BatchItem[]; total: number; waiting: number; queued: number; parsing: number; done: number; skipped: number; failed: number; finished: boolean }
 
 const PROBLEM = { checking: '检查中', ok: '', pages: '超过页数上限', large: '超过 20 MB', encrypted: '加密文件', broken: '无法打开', existing: '已在库中', repeat: '内容重复' }
 const STATUS = { waiting: '未上传', queued: '排队中', parsing: '解析中', done: '已入库', skipped: '已在库中', failed: '失败' }
+function statusLabel(item: Batch, row: BatchItem) { return item.kind === 'reindex' && row.status === 'done' ? '已重建' : STATUS[row.status] }
 const STATUS_TYPE = { waiting: 'info', queued: 'info', parsing: 'warning', done: 'success', skipped: 'info', failed: 'danger' } as const
 
 const folderInput = ref<HTMLInputElement>()
@@ -64,6 +66,10 @@ const KEYS = ['total', 'waiting', 'queued', 'parsing', 'done', 'skipped', 'faile
 /** 跟踪批次的合计份数。 */
 const sum = computed(() => Object.fromEntries(KEYS.map(key => [key, batches.value.reduce((total, item) => total + item[key], 0)])) as Record<typeof KEYS[number], number>)
 const finished = computed(() => batches.value.every(item => item.finished))
+const dialogTitle = computed(() => {
+  const kinds = new Set(batches.value.map(item => item.kind))
+  return kinds.size > 1 ? '上传和重建索引进度' : kinds.has('reindex') ? '重建索引进度' : '上传结果'
+})
 
 onMounted(() => { folderInput.value!.webkitdirectory = true; void guard(loadBatches) })
 onUnmounted(() => clearTimeout(pollTimer))
@@ -215,7 +221,9 @@ function follow() {
         const current = batches.value[index]!
         batches.value[index] = next
         if (next.done !== current.done) emit('changed')
-        if (next.finished && next.id !== sendingId.value) {
+        if (next.finished && next.kind === 'reindex') {
+          ElNotification({ title: '重建索引完成', message: `共 ${next.total} 份：重建 ${next.done} 份，失败 ${next.failed} 份`, type: next.failed ? 'warning' : 'success', duration: 0 })
+        } else if (next.finished && next.id !== sendingId.value) {
           const text = `共 ${next.total} 份：入库 ${next.done} 份，已在库中 ${next.skipped} 份，失败 ${next.failed} 份` +
             (next.waiting ? `，未上传 ${next.waiting} 份` : '')
           ElNotification({ title: '上传解析完成', message: text, type: next.failed || next.waiting ? 'warning' : 'success', duration: 0 })
@@ -247,7 +255,13 @@ function batchTime(item: Batch) {
 
 /** 打开选择框前清空上次的选择，重选同一文件夹也能触发；不在选完后清空，免得浏览器释放已选文件。 */
 function pick(input: HTMLInputElement) { input.value = ''; input.click() }
-defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick(fileInput.value!) })
+/** 跟踪知识库里发起的重建索引批次，并打开明细。 */
+function track(created: Batch) {
+  batches.value = [...batches.value.filter(item => !item.finished), created]
+  batchOpen.value = true
+  follow()
+}
+defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick(fileInput.value!), track })
 </script>
 
 <template>
@@ -255,7 +269,8 @@ defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick
   <input ref="fileInput" type="file" accept=".pdf,application/pdf" multiple hidden @change="picked" />
   <button v-if="batches.length" class="batch-bar" :class="{ busy: sending || !finished, bad: finished && !sending && (sum.failed || sum.waiting) }" @click="batchOpen = true">
     <template v-if="sending">正在上传 {{ sent }}/{{ sendTotal }}，已解析 {{ sum.done + sum.skipped + sum.failed }}/{{ sum.total }}<template v-if="batches.length > 1">（{{ batches.length }} 批）</template></template>
-    <template v-else-if="!finished">后台解析中 {{ sum.done + sum.skipped + sum.failed }}/{{ sum.total }}<template v-if="batches.length > 1">（{{ batches.length }} 批）</template></template>
+    <template v-else-if="!finished">后台{{ batches.some(item => item.kind === 'reindex' && !item.finished) ? '重建、' : '' }}解析中 {{ sum.done + sum.skipped + sum.failed }}/{{ sum.total }}<template v-if="batches.length > 1">（{{ batches.length }} 批）</template></template>
+    <template v-else-if="batches.at(-1)!.kind === 'reindex'">上次重建索引：完成 {{ sum.done }} 份<template v-if="sum.failed">，失败 {{ sum.failed }} 份</template></template>
     <template v-else>上次上传：入库 {{ sum.done }} 份<template v-if="sum.failed">，失败 {{ sum.failed }} 份</template><template v-if="sum.waiting">，未上传 {{ sum.waiting }} 份</template></template>
     <span class="batch-link">查看明细</span>
   </button>
@@ -299,11 +314,12 @@ defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick
     </template>
   </el-dialog>
 
-  <el-dialog v-if="batches.length" v-model="batchOpen" title="上传结果" width="min(720px, 94vw)">
+  <el-dialog v-if="batches.length" v-model="batchOpen" :title="dialogTitle" width="min(720px, 94vw)">
     <section v-for="(item, index) in batches" :key="item.id" class="batch-group">
-      <h4 v-if="batches.length > 1" class="batch-title">第 {{ index + 1 }} 批 · {{ batchTime(item) }} 开始</h4>
+      <h4 v-if="batches.length > 1" class="batch-title">第 {{ index + 1 }} 批{{ item.kind === 'reindex' ? '（重建索引）' : '' }} · {{ batchTime(item) }} 开始</h4>
       <p class="pick-summary">
-        共 {{ item.total }} 份：入库 {{ item.done }}，已在库中 {{ item.skipped }}，失败 {{ item.failed }}<template v-if="item.waiting">，未上传 {{ item.waiting }}</template>
+        <template v-if="item.kind === 'reindex'">共 {{ item.total }} 份：已重建 {{ item.done }}，失败 {{ item.failed }}</template>
+        <template v-else>共 {{ item.total }} 份：入库 {{ item.done }}，已在库中 {{ item.skipped }}，失败 {{ item.failed }}<template v-if="item.waiting">，未上传 {{ item.waiting }}</template></template>
         <template v-if="item.id === sendingId">。正在上传 {{ sent }}/{{ sendTotal }}，请保持页面打开</template>
         <template v-else-if="!item.finished && index > 0 && !batches[index - 1]!.finished">。排在上一批之后解析</template>
         <template v-else-if="!item.finished">。待解析 {{ item.queued + item.parsing }}，可关闭此窗口，解析在后台继续</template>
@@ -316,12 +332,12 @@ defineExpose({ pickFolder: () => pick(folderInput.value!), pickFiles: () => pick
           </template>
         </el-table-column>
         <el-table-column label="状态" width="90">
-          <template #default="{ row }"><el-tag :type="STATUS_TYPE[row.status as BatchItem['status']]" size="small">{{ STATUS[row.status as BatchItem['status']] }}</el-tag></template>
+          <template #default="{ row }"><el-tag :type="STATUS_TYPE[row.status as BatchItem['status']]" size="small">{{ statusLabel(item, row) }}</el-tag></template>
         </el-table-column>
         <el-table-column label="说明" prop="message" min-width="200" />
       </el-table>
       <div v-if="item.finished && item.id !== sendingId && item.failed" class="batch-retry">
-        <el-button size="small" @click="retry(item)">重试失败的文件</el-button>
+        <el-button size="small" @click="retry(item)">{{ item.kind === 'reindex' ? '重试失败的制度' : '重试失败的文件' }}</el-button>
       </div>
     </section>
   </el-dialog>
