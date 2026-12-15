@@ -155,6 +155,18 @@ uv run --locked python scripts/set_password.py zhangsan --role employee      # �
 - `data/app/banshi.sqlite3`：账号、目录、原 PDF、检索索引、上传记录、会话与经验；`data/app/uploads/`：已收到待解析或解析失败的上传文件；`data/models/`：本地模型；`data/app/logs/`：日志。三者都不纳入 Git。
 - 备份：停止后端后复制 `data/app`；恢复时在停止状态放回原处。只支持单进程运行。
 
+## 自动测评
+
+测评集是一份 Excel（“测评集”页：编号、问题、补全问法、计分要点、待确认要点、依据、期望行为、问题标注、答案标注、追问时的回答、是否测评……），放在被 Git 忽略的 `data/eval/`。先照常启动后端，再用一个单独的测评账号跑：
+
+```powershell
+uv run --locked python scripts/set_password.py eval --name 测评账号   # 建账号后先在网页登录一次改掉初始密码
+$env:EVAL_PASSWORD = "测评账号的密码"
+uv run --locked python scripts/run_eval.py data/eval/常见问题测评集.xlsx --user eval --run 第一轮
+```
+
+脚本像员工一样逐题提问（填了补全问法的题两种问法都问，助手反问时自动代答），再用 `.env` 里配置的模型当裁判逐条判 覆盖/部分/未覆盖/说错，报告写到 `data/eval/runs/第一轮/测评报告-第一轮.xlsx`（汇总、明细、问法对比）。明细里每题有“打开对话”链接：用测评账号登录后点开就是原始对话。同一个 `--run` 名称重跑只补没做完的题；改了计分要点后用 `--rejudge` 只重新判分；`--only C01,F13` 只测部分题；`--judge-effort low` 调低裁判思考强度。
+
 ## 验证命令
 
 ```powershell
