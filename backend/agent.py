@@ -11,6 +11,7 @@ from .config import Settings
 from .context import CompactHistory, compact_view
 from .db import Database
 from .images import MAX_IMAGES, turn_image_count
+from .knowledge.pages import NO_IMAGE_NOTE, QUOTA_NOTE
 from .knowledge.search import MAX_SEARCH_QUERIES
 from .models import create_model, model_settings
 
@@ -200,9 +201,12 @@ def create_agent(settings: Settings, user_id: str, db: Database, *, model=None):
         step = (ctx.run_id, ctx.run_step)
         if granted["step"] != step:
             granted["step"], granted["count"] = step, 0
-        quota = max(MAX_IMAGES - turn_image_count(ctx.messages) - granted["count"], 0)
+        if settings.image_input:
+            quota, note = max(MAX_IMAGES - turn_image_count(ctx.messages) - granted["count"], 0), QUOTA_NOTE
+        else:
+            quota, note = 0, NO_IMAGE_NOTE  # DeepSeek、Ollama 不收图片：只给文字页
         try:
-            info, images = await db.knowledge.read_pages(document_id, pages, image, quota)
+            info, images = await db.knowledge.read_pages(document_id, pages, image, quota, note)
         except ValueError as exc:
             raise ModelRetry(str(exc)) from None
         granted["count"] += len(images)

@@ -164,3 +164,41 @@ def test_saved_history_strips_page_images_only():
     assert saved[1]["parts"][0]["content"][1] == (
         "[第 7 页的原页图片只在当轮发送，未保存；需要时重新调用 read_page]")
     assert base64.b64encode(b"\xff\xd8").decode() not in json.dumps(saved[1])
+
+
+def test_models_without_image_input_get_text_pages_only(tmp_path):
+    import httpx2
+    from fastapi.testclient import TestClient
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.deepseek import DeepSeekProvider
+
+    from backend.agent import create_agent
+    from backend.app import create_app
+    from backend.config import Settings
+    from tests.test_app import sse, tool
+
+    state = {"requests": [], "document": None}
+
+    def handler(request):
+        body = json.loads(request.content)
+        state["requests"].append(body)
+        if len(state["requests"]) == 1:
+            return tool("read_page", {"document_id": state["document"], "pages": [1, 2]}, "call_1")
+        return sse({"role": "assistant", "content": "好的。"})
+
+    def factory(settings, user_id, db):
+        transport = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        model = OpenAIChatModel(settings.model, provider=DeepSeekProvider(api_key="test", http_client=transport))
+        return create_agent(settings, user_id, db, model=model)
+
+    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test", opening_search=False),
+                               agent_factory=factory)) as client:
+        state["document"] = upload(client)
+        path = new_conversation(client)
+        response = client.post(path + "/turn", json={"prompt": "看看原文"})
+        assert '"type": "done"' in response.text, response.text
+    tool_message = next(m for m in state["requests"][1]["messages"] if m["role"] == "tool")
+    text, table = json.loads(tool_message["content"])[0]["pages"]
+    assert text["mode"] == "text"
+    assert table["mode"] == "skipped" and "不支持看图片" in table["note"]
+    assert sent_images(state["requests"][1]) == []

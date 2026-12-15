@@ -16,6 +16,8 @@ from ..parsing.ocr import PDFIUM_LOCK
 
 MAX_PAGES_PER_READ = 3  # 一次最多看几页
 PAGE_IMAGE_PREFIX = "page-"  # 页面图的 identifier 前缀，保存历史时据此换成文字占位
+QUOTA_NOTE = "本轮图片名额已用完，这一页没有发送图片。"
+NO_IMAGE_NOTE = "当前模型不支持看图片，这一页没有发送图片；请提示用户点引用链接核对原页。"
 
 
 def render_pages(raw, numbers):
@@ -40,8 +42,8 @@ def page_image_id(document_id, number):
 
 
 class Pages:
-    async def read_pages(self, document_id, numbers, want_image=False, image_quota=0):
-        """返回 (说明, 页面图列表)。image_quota 是本轮还能发给模型的图片张数，超出的图片页不渲染。"""
+    async def read_pages(self, document_id, numbers, want_image=False, image_quota=0, skip_note=QUOTA_NOTE):
+        """返回 (说明, 页面图列表)。image_quota 是本轮还能发给模型的图片张数，超出的图片页不渲染，附 skip_note。"""
         numbers = list(dict.fromkeys(numbers))
         if not 1 <= len(numbers) <= MAX_PAGES_PER_READ:
             raise ValueError(f"一次看 1 到 {MAX_PAGES_PER_READ} 页")
@@ -71,7 +73,7 @@ class Pages:
                 result.append(entry)
                 continue
             if len(render) >= image_quota:
-                entry |= {"mode": "skipped", "note": "本轮图片名额已用完，这一页没有发送图片。"}
+                entry |= {"mode": "skipped", "note": skip_note}
             else:
                 entry |= {"mode": "image", "reason": reason}
                 render.append(number)
