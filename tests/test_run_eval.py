@@ -145,3 +145,29 @@ def test_in_parallel_caps_workers():
 
     asyncio.run(run_eval.in_parallel([job() for _ in range(7)], 3))
     assert (state["peak"], state["done"]) == (3, 7)
+
+
+def test_title_match_citation_check_and_policy_difference():
+    assert run_eval.same_title(
+        run_eval.normalize_title("关于进一步规范院中层领导及工作人员参与外部科研学术工作的通知"),
+        "发文-关于进一步规范院中层领导人员及各部门工作人员参与外部科研学术工作的通知")
+    assert not run_eval.same_title(run_eval.normalize_title("差旅费管理办法"), "会议费管理办法（修订）")
+    record = {"回答": "见[甲](/api/documents/aa11#page=1)和[乙](/api/documents/bb22#page=3)", "错误": "",
+              "工具": [], "追问": [], "来源": [{"id": "aa11", "kind": "document", "title": "甲", "page": 1}]}
+    assert run_eval.suspicious_citations(record) == ["bb22"]
+    run = {"计分要点": ["★会前一周周三", "特殊情况周五上午"]}
+    verdict = {"结果": {"要点": [{"序号": 1, "判定": "与制度不同"}, {"序号": 2, "判定": "未覆盖"}]}}
+    row = run_eval.score(run, record, verdict)
+    assert (row["等级"], row["与制度不同条数"], row["说错条数"], row["可疑引用"]) == ("与制度不同", 1, 0, 1)
+
+
+def test_summary_order_and_question_tags_count_original_wording_only():
+    def row(kind, tag, points):
+        return {"问法类型": kind, "来源": "常见问题", "问题标注": tag, "答案标注": "完整", "要点得分": points,
+                "重点覆盖": None, "说错条数": 0, "与制度不同条数": 0, "可疑引用": 0, "有引用": True,
+                "检索到依据": None, "引用了依据": None, "行为合适": True, "用时": 10, "等级": "一般"}
+    stats = run_eval.summarize([row("原问法", "表述宽泛", 0.2), row("补全问法", "表述宽泛", 1.0),
+                                row("原问法", "清晰", 0.8)])
+    assert [item["分组"] for item in stats] == ["全部", "问法类型", "问法类型", "来源", "问题标注", "问题标注", "答案标注"]
+    vague = next(item for item in stats if item["取值"] == "表述宽泛")
+    assert (vague["问法数"], vague["平均要点得分"]) == (1, 0.2)

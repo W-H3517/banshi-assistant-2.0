@@ -13,7 +13,8 @@
 待确认要点不计分，只请裁判记下助手怎么说；助手反问时用“追问时的回答”作答（不填用默认话术），最多答 2 次；
 “是否测评”填“否”的跳过。
 
-裁判用 .env 里配置的同一个模型（院内 vLLM 时就是 Qwen4），按要点判 覆盖/部分/未覆盖/说错。
+裁判用 .env 里配置的同一个模型（院内 vLLM 时就是 Qwen4），按要点判 覆盖/部分/未覆盖/与制度不同/说错。
+回答引用的文件不在本轮检索结果里时记为“可疑引用”（可能是编造的链接）。
 结果写在 data/eval/runs/<名称>/：answers/ 每个问法一份回答记录，judge/ 每份裁判结果，测评报告-<名称>.xlsx。
 同一个 --run 名称重跑时只补没做完的题；--rejudge 只重新判分、不再提问（改了计分要点或裁判提示词时用）。
 """
@@ -29,6 +30,7 @@ import sys
 import time
 from collections import defaultdict
 from datetime import datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -45,8 +47,8 @@ from backend.models import create_model, model_settings
 RUNS_DIR = ROOT / "data/eval/runs"
 DEFAULT_FOLLOW_UP = "按最常见的情况回答即可。"
 MAX_FOLLOW_UPS = 2
-JUDGE_VERSION = "j1"  # 改了裁判提示词就改版本号，旧的裁判结果自动重判
-VERDICTS = {"覆盖": 1.0, "部分": 0.5, "未覆盖": 0.0, "说错": 0.0}
+JUDGE_VERSION = "j2"  # 改了裁判提示词就改版本号，旧的裁判结果自动重判
+VERDICTS = {"覆盖": 1.0, "部分": 0.5, "未覆盖": 0.0, "与制度不同": 0.0, "说错": 0.0}
 LINK = re.compile(r"\]\((/api/[^)\s]+)\)")
 
 
@@ -161,7 +163,7 @@ JUDGE_TASK = """员工问题：{question}
 {follow_ups}
 请输出一个 JSON 对象（不要输出其他内容）：
 {{
-  "要点": [{{"序号": 1, "判定": "覆盖/部分/未覆盖/说错", "说明": "一句话，说错时写回答原话和标准的差别"}}],
+  "要点": [{{"序号": 1, "判定": "覆盖/部分/未覆盖/与制度不同/说错", "说明": "一句话，与制度不同或说错时写回答原话和要点的差别"}}],
   "待确认要点": [{{"序号": 1, "回答怎么说": "回答里相关的说法，没提到写“未提及”"}}],
   "行为": "直接作答/分情况作答/先追问/说明未找到/答非所问",
   "行为合适": "是/否",
@@ -170,7 +172,8 @@ JUDGE_TASK = """员工问题：{question}
   "总评": "一句话"
 }}
 判定标准：覆盖＝意思一致（措辞可不同，数字、条件必须一致）；部分＝只说对一半或条件不完整；未覆盖＝没提到；
-说错＝说法与要点矛盾。没有计分要点时“要点”给空列表。期望“直接作答”时，按情况分开回答也算合适。"""
+与制度不同＝回答的说法与要点不一致，但回答明确引用了制度条文作依据（标准答案可能是实际做法或已过时，需人工核对）；
+说错＝说法与要点矛盾，且回答没有给出制度条文支撑。没有计分要点时“要点”给空列表。期望“直接作答”时，按情况分开回答也算合适。"""
 
 
 def judge_prompt(run, record):
@@ -220,7 +223,13 @@ def create_judge(settings, effort):
 
 def normalize_title(text):
     text = re.sub(r"\.pdf$", "", text, flags=re.IGNORECASE)
-    return re.sub(r"[《》“”\"\s]|中国工业互联网研究院", "", text)
+    return re.sub(r"[《》“”\"\s（）()]|中国工业互联网研究院|^发文-|^关于印发|的通知$", "", text)
+
+
+def same_title(wanted, title):
+    """测评集里手填的制度名常和库里标题差几个字（如多“人员”“各部门”），按包含或相似度 0.8 以上算同一份。"""
+    title = normalize_title(title)
+    return wanted in title or title in wanted or SequenceMatcher(None, wanted, title).ratio() >= 0.8
 
 
 def basis_hit(basis, record):
@@ -228,9 +237,16 @@ def basis_hit(basis, record):
     if not basis:
         return None, None
     wanted = normalize_title(basis)
-    matched = [source for source in record["来源"] if source["kind"] == "document"
-               and (wanted in normalize_title(source["title"]) or normalize_title(source["title"]) in wanted)]
+    matched = [source for source in record["来源"]
+               if source["kind"] == "document" and same_title(wanted, source["title"])]
     return bool(matched), any(f"/api/documents/{source['id']}" in record["回答"] for source in matched)
+
+
+def suspicious_citations(record):
+    """回答链接里的文件 id 不在本轮检索、看页、查表的来源里：多半是模型编造的链接。"""
+    seen = {source["id"] for source in record["来源"]}
+    cited = dict.fromkeys(re.findall(r"/api/documents/([0-9a-f-]+)", record["回答"]))
+    return [document for document in cited if document not in seen]
 
 
 def score(run, record, verdict):
@@ -238,8 +254,9 @@ def score(run, record, verdict):
     points = run["计分要点"]
     found, cited = basis_hit(run.get("依据"), record)
     row = {"有引用": bool(LINK.search(record["回答"])), "检索到依据": found, "引用了依据": cited,
+           "可疑引用": len(suspicious_citations(record)),
            "工具调用": len(record["工具"]), "反问次数": len(record["追问"]),
-           "要点得分": None, "重点覆盖": None, "说错条数": None, "等级": ""}
+           "要点得分": None, "重点覆盖": None, "说错条数": None, "与制度不同条数": None, "等级": ""}
     if record["错误"] or not record["回答"]:
         row["等级"] = "失败"
         return row
@@ -254,9 +271,11 @@ def score(run, record, verdict):
     row["要点得分"] = round(sum(VERDICTS.get(mark, 0) for mark in marks) / len(points), 2)
     key = [mark for point, mark in zip(points, marks) if point.startswith("★")]
     row["重点覆盖"] = round(sum(mark == "覆盖" for mark in key) / len(key), 2) if key else None
-    row["说错条数"] = marks.count("说错")
+    row["说错条数"], row["与制度不同条数"] = marks.count("说错"), marks.count("与制度不同")
     if row["说错条数"]:
         row["等级"] = "有错误"
+    elif row["与制度不同条数"]:
+        row["等级"] = "与制度不同"
     elif row["要点得分"] >= 0.8 and row["重点覆盖"] in (None, 1.0):
         row["等级"] = "好"
     elif row["要点得分"] >= 0.5:
@@ -277,14 +296,18 @@ def ratio(values):
 
 
 def summarize(rows):
-    """按分组统计：全部、问法类型、来源、问题标注、答案标注。"""
+    """按分组统计：全部、问法类型、来源、问题标注、答案标注，按这个顺序列出。
+
+    问题标注只统计原问法：补全问法已经把问题问清楚了，混进去会抬高“问得含糊”那几组的分数，两种问法的对比看“问法对比”页。"""
     groups = defaultdict(list)
     for row in rows:
         groups[("全部", "全部")].append(row)
         for field in ("问法类型", "来源", "问题标注", "答案标注"):
-            groups[(field, row.get(field) or "（空）")].append(row)
+            if field != "问题标注" or row["问法类型"] == "原问法":
+                groups[(field, row.get(field) or "（空）")].append(row)
+    fields = ["全部", "问法类型", "来源", "问题标注", "答案标注"]
     result = []
-    for (field, value), items in groups.items():
+    for (field, value), items in sorted(groups.items(), key=lambda pair: (fields.index(pair[0][0]), -len(pair[1]))):
         levels = defaultdict(int)
         for item in items:
             levels[item["等级"]] += 1
@@ -293,6 +316,8 @@ def summarize(rows):
             "平均要点得分": average(item["要点得分"] for item in items),
             "平均重点覆盖": average(item["重点覆盖"] for item in items),
             "有说错": sum(1 for item in items if item["说错条数"]),
+            "与制度不同": sum(1 for item in items if item["与制度不同条数"]),
+            "有可疑引用": sum(1 for item in items if item["可疑引用"]),
             "带引用": ratio(item["有引用"] for item in items),
             "检索到依据": ratio(item["检索到依据"] for item in items),
             "引用了依据": ratio(item["引用了依据"] for item in items),
@@ -306,15 +331,17 @@ def summarize(rows):
 # ---------- 报告 ----------
 
 DETAIL_COLUMNS = ["编号", "问法类型", "来源", "提问", "问题标注", "答案标注", "期望行为", "等级", "要点得分", "重点覆盖",
-                  "说错条数", "要点判定", "待确认要点", "行为", "行为合适", "标准答案之外", "疑似错误", "总评", "回答",
-                  "有引用", "检索到依据", "引用了依据", "引用的制度", "工具调用", "反问次数", "反问", "用时", "首字用时",
+                  "说错条数", "与制度不同条数", "要点判定", "待确认要点", "行为", "行为合适", "标准答案之外", "疑似错误", "总评", "回答",
+                  "有引用", "可疑引用", "检索到依据", "引用了依据", "引用的制度", "工具调用", "反问次数", "反问", "用时", "首字用时",
                   "会话链接", "错误"]
 WIDTHS = {"提问": 30, "要点判定": 50, "待确认要点": 30, "标准答案之外": 30, "疑似错误": 30, "总评": 30, "回答": 60,
           "引用的制度": 30, "反问": 24, "会话链接": 16, "错误": 20}
 NOTE = ("说明：要点得分＝(覆盖×1＋部分×0.5)/要点数；重点覆盖＝★要点完全覆盖的比例；等级：说错任一要点为“有错误”，"
+        "其次有要点与制度不同（回答引了制度条文、和标准答案说法不同）为“与制度不同”，"
         "得分≥0.8 且重点全覆盖为“好”，≥0.5 为“一般”，其余为“差”；没有计分要点的题为“只观察”。"
         "答案标注为“待核实”的题，判成“说错”也可能是标准答案本身有误，要对照制度原文看。")
-GRADE_FILL = {"好": "E2EFDA", "一般": "FFF2CC", "差": "FCE4D6", "有错误": "F8CBAD", "失败": "D9D9D9"}
+GRADE_FILL = {"好": "E2EFDA", "一般": "FFF2CC", "差": "FCE4D6", "有错误": "F8CBAD", "与制度不同": "DDEBF7",
+              "失败": "D9D9D9"}
 
 
 def detail_row(run, record, verdict, metrics):
