@@ -4,6 +4,7 @@
 与在本进程逐页解析的结果相同。多份文件同时解析时，各文件的页在同一进程池里排队。
 """
 
+import hashlib
 import logging
 import multiprocessing
 import tempfile
@@ -19,30 +20,30 @@ logger = logging.getLogger(__name__)
 worker_ocr = None  # 子进程里的 OCR 实例，模型首次使用时加载
 
 
-def start_worker(cache_dir, threads):
+def start_worker(cache_dir, threads, cache_path):
     global worker_ocr
-    worker_ocr = LocalOCR(cache_dir, threads)
+    worker_ocr = LocalOCR(cache_dir, threads, cache_path)
 
 
 def read_in_worker(path, max_pages):
     return read_pages(Path(path).read_bytes(), max_pages)
 
 
-def scan_in_worker(path, info):
-    return ocr_blocks(worker_ocr, path, info)
+def scan_in_worker(path, info, digest):
+    return ocr_blocks(worker_ocr, path, info, digest)
 
 
 class ParsePool:
-    def __init__(self, cache_dir, workers, threads=None):
-        self.options = (cache_dir, workers, threads)
+    def __init__(self, cache_dir, workers, threads=None, cache_path=None):
+        self.options = (cache_dir, workers, threads, cache_path)
         self.lock = threading.Lock()
         self.executor = self.new_executor()
 
     def new_executor(self):
-        cache_dir, workers, threads = self.options
+        cache_dir, workers, threads, cache_path = self.options
         # 统一用 spawn（Windows 唯一方式）：后端是多线程进程，fork 子进程可能死锁。
         return ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
-                                   initializer=start_worker, initargs=(cache_dir, threads))
+                                   initializer=start_worker, initargs=(cache_dir, threads, cache_path))
 
     def extract_pages(self, raw, max_pages):
         """子进程被强制结束或崩溃时进程池会整个损坏：换一个新池，本份照常报错，可重试。"""
@@ -65,8 +66,9 @@ class ParsePool:
             Path(path).write_bytes(raw)
             pages = executor.submit(read_in_worker, path, max_pages).result()
             scanned = [info for info in pages if info["ocr"]]
+            digest = hashlib.sha256(raw).hexdigest()
             for info, blocks in zip(scanned, executor.map(
-                    scan_in_worker, [path] * len(scanned), scanned), strict=True):
+                    scan_in_worker, [path] * len(scanned), scanned, [digest] * len(scanned)), strict=True):
                 info["blocks"] = blocks
         for info in pages:
             number_blocks(info)

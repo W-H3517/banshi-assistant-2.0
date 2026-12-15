@@ -41,8 +41,10 @@ class KnowledgeBase(Library, Folders, Curation, Review, Search, Reading, Pages, 
         embeddings = await asyncio.to_thread(
             LocalEmbeddings, settings.model_cache_dir, threads=settings.embed_threads)
         workers, threads = settings.parse_workers, settings.parse_threads
-        ocr = (ParsePool(settings.model_cache_dir, workers, threads) if workers > 1
-               else LocalOCR(settings.model_cache_dir, threads))
+        # 扫描页文字识别结果缓存在运行库旁的单独文件里，删掉只会让下次重新识别。
+        cache = settings.data_dir / "ocr-cache.sqlite3"
+        ocr = (ParsePool(settings.model_cache_dir, workers, threads, cache) if workers > 1
+               else LocalOCR(settings.model_cache_dir, threads, cache))
         logger.info("解析设置：同时解析 %d 份，模型线程 %s，嵌入线程 %d",
                     workers, threads or "原有设置", settings.embed_threads)
         return cls(db, embeddings, ocr, settings.upload_max_pages, workers)

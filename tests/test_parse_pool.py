@@ -112,3 +112,18 @@ def test_batch_upload_parses_several_files_at_once(tmp_path):
         wait_uploads(client)
         result = client.get(f"/api/document-batches/{batch['id']}").json()
         assert [item["status"] for item in result["items"]] == ["done"] * 4
+
+
+def test_cached_recognition_matches_fresh_and_pool(tmp_path, monkeypatch):
+    """识别结果缓存：首次与再次解析（本进程、多进程）都与不用缓存逐字节相同，再次解析不再识别文字。"""
+    raw = scanned_copy((FIXTURES / "travel.pdf").read_bytes())
+    fresh = parse_pdf(raw, LocalOCR(Settings().model_cache_dir))
+    cache = tmp_path / "ocr-cache.sqlite3"
+    assert same(parse_pdf(raw, LocalOCR(Settings().model_cache_dir, cache_path=cache)), fresh)
+    monkeypatch.setattr(LocalOCR, "recognize", lambda *args: pytest.fail("应当用缓存"))
+    assert same(parse_pdf(raw, LocalOCR(Settings().model_cache_dir, cache_path=cache)), fresh)
+    pool = ParsePool(Settings().model_cache_dir, 2, 1, cache)
+    try:
+        assert same(parse_pdf(raw, pool), fresh)
+    finally:
+        pool.close()

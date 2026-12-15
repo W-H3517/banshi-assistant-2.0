@@ -9,6 +9,7 @@
 import argparse
 import asyncio
 import hashlib
+import time
 from pathlib import Path
 
 from sqlalchemy import select, text
@@ -35,17 +36,29 @@ async def rebuild(db, settings, outdated=False):
         print(f"所有制度的索引都已是当前版本（{INDEX_VERSION}），无需重建。", flush=True)
         return
 
+    timings = []
+
     async def prepare(number, document_id, filename, digest, raw):
         # 最多同时解析 PARSE_WORKERS 份；结果按原顺序收集。
         async with kb.parse_slots:
             print(f"[{number}/{len(originals)}] 解析及建立向量：{filename}", flush=True)
-            _, snapshot, vectors = await kb.prepare(filename, raw)
+            _, snapshot, vectors, timing = await kb.prepare_timed(filename, raw)
+        pages, scanned = len(snapshot["meta"]["pages"]), len(snapshot["meta"]["ocr_pages"])
+        timings.append((pages, scanned, timing))
+        print(f"    {pages} 页（扫描 {scanned} 页）：解析识别和切分 {timing['parse']:.1f} 秒，"
+              f"向量 {timing['embed']:.1f} 秒", flush=True)
         return document_id, digest, snapshot, vectors
 
+    started = time.perf_counter()
     try:
         prepared = await asyncio.gather(*(prepare(number, *row) for number, row in enumerate(originals, 1)))
     finally:
         kb.close()
+    # 同时解析多份时各份用时有重叠，合计会大于实际用时。
+    print(f"共 {sum(t[0] for t in timings)} 页（扫描 {sum(t[1] for t in timings)} 页），"
+          f"解析识别和切分合计 {sum(t[2]['parse'] for t in timings):.0f} 秒，"
+          f"向量合计 {sum(t[2]['embed'] for t in timings):.0f} 秒；实际用时 {time.perf_counter() - started:.0f} 秒。"
+          "扫描页识别结果已缓存，只改规则时下次重建不再识别。", flush=True)
     async with db.sessions() as session:
         # SQLite 显式写事务，避免检查与替换之间有上传/删除穿插；异常（含删除后的异常）均回滚。
         await session.execute(text("BEGIN IMMEDIATE"))

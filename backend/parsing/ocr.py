@@ -2,7 +2,11 @@
 
 import hashlib
 import logging
+import pickle
+import sqlite3
 import threading
+import zlib
+from contextlib import closing
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -34,6 +38,45 @@ MODELS = {
 
 class OCRUnavailable(RuntimeError):
     pass
+
+
+RENDER_DPI = 300
+MAX_SIDE = 4000
+# 文字识别结果只取决于页面图和这三个模型；换模型或渲染、缩放设置后旧缓存自然用不上。
+RECOGNIZE_KEY = hashlib.sha256(
+    f"{MODELS['Det'][1]}:{MODELS['Rec'][1]}:{MODELS['Cls'][1]}:{RENDER_DPI}:{MAX_SIDE}".encode()).hexdigest()[:16]
+
+
+class OCRCache:
+    """扫描页文字识别结果的缓存：单独的 SQLite 文件，按 PDF 内容的 SHA-256、页码和模型设置存放。
+
+    文字识别占解析的绝大部分时间；之后的印章、表格、图片区域、落款等判断仍每次按页面图重做，
+    所以只改这些规则或切分规则时，重建索引不用再识别文字。只存派生结果，可以随时删除，删了只是下次重新识别。
+    多个解析子进程会同时读写，每次读写各开一个连接。
+    """
+
+    def __init__(self, path):
+        self.path = path
+        with closing(self.connect()) as db, db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("create table if not exists recognized (sha256 text, page integer, model text, "
+                       "data blob not null, primary key (sha256, page, model))")
+
+    def connect(self):
+        return sqlite3.connect(self.path, timeout=60)
+
+    def get(self, digest, number):
+        with closing(self.connect()) as db:
+            row = db.execute("select data from recognized where sha256 = ? and page = ? and model = ?",
+                             (digest, number, RECOGNIZE_KEY)).fetchone()
+        # 只读本程序自己写的文件（与运行库同在 data/app 下）。
+        return None if row is None else pickle.loads(zlib.decompress(row[0]))
+
+    def put(self, digest, number, lines):
+        data = zlib.compress(pickle.dumps(lines, pickle.HIGHEST_PROTOCOL))
+        with closing(self.connect()) as db, db:
+            db.execute("insert or replace into recognized values (?, ?, ?, ?)",
+                       (digest, number, RECOGNIZE_KEY, data))
 
 
 def model_paths(cache_dir, *, download=False):
@@ -90,10 +133,12 @@ def seal_ink(pixels, box):
 
 
 class LocalOCR:
-    """threads：每个模型用几个 CPU 线程。None 为原有设置：文字识别 2 线程，版面和表格模型由 onnxruntime 自定。"""
+    """threads：每个模型用几个 CPU 线程。None 为原有设置：文字识别 2 线程，版面和表格模型由 onnxruntime 自定。
+    cache_path 为识别结果缓存文件（见 OCRCache）；None 时不缓存。"""
 
-    def __init__(self, cache_dir, threads=None):
+    def __init__(self, cache_dir, threads=None, cache_path=None):
         self.cache_dir = cache_dir
+        self.cache = OCRCache(cache_path) if cache_path else None
         self.threads = threads
         self.engine = self.layout = self.structure = None
         self.lock = threading.Lock()
@@ -104,7 +149,7 @@ class LocalOCR:
                 paths = model_paths(self.cache_dir)
                 self.engine = RapidOCR(params={
                     **{key: paths[key] for key in ("Det.model_path", "Rec.model_path", "Cls.model_path")},
-                    "Global.max_side_len": 4000,
+                    "Global.max_side_len": MAX_SIDE,
                     "Global.log_level": "warning",
                     "EngineConfig.onnxruntime.intra_op_num_threads": self.threads or 2,
                     "EngineConfig.onnxruntime.inter_op_num_threads": 1,
@@ -140,19 +185,26 @@ class LocalOCR:
         """在本进程里逐页解析（扫描页依次识别）。"""
         return extract_pages(raw, self, max_pages)
 
-    def extract_page(self, source, number, view):
-        """仅识别指定扫描页（source 为 PDF 内容或文件路径），输出与文字页共用的绝对坐标行；不参与文档组装。"""
+    def extract_page(self, source, number, view, digest):
+        """仅识别指定扫描页（source 为 PDF 内容或文件路径，digest 为其 SHA-256），输出与文字页共用的绝对坐标行；
+        不参与文档组装。缓存里有这一页的文字识别结果时直接用，其余步骤照常按页面图做。"""
         with PDFIUM_LOCK, pdfium.PdfDocument(source) as document:
             page = document[number - 1]
             width, height = page.get_size()
-            if width * height * (300 / 72) ** 2 > 40_000_000:
+            if width * height * (RENDER_DPI / 72) ** 2 > 40_000_000:
                 raise InvalidPDF(f"第 {number} 页尺寸过大，请缩小页面后上传")
-            bitmap = page.render(scale=300 / 72)
+            bitmap = page.render(scale=RENDER_DPI / 72)
             image = bitmap.to_pil().convert("RGB")
             bitmap.close()
             page.close()
         try:
-            lines = self.recognize(image)
+            lines = self.cache.get(digest, number) if self.cache else None
+            if lines is None:
+                lines = self.recognize(image)
+                if self.cache:  # 下面会就地改写各行，先存下识别原样
+                    self.cache.put(digest, number, lines)
+            else:
+                logger.info("扫描页文字识别用了缓存 page=%d", number)
             if not lines:  # 双面扫描常见的空白背页：跳过该页，由索引元数据提示
                 logger.info("扫描页未识别到文字，按空白页跳过 page=%d", number)
                 return [], []

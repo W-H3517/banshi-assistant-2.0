@@ -89,6 +89,7 @@ uv run --locked python -m backend
 其他情况：
 
 - `uv sync` 报 `cv2.pyd` 拒绝访问：后端或重建进程占用着 OpenCV，先全部停止再同步。
+- `data/app/ocr-cache.sqlite3` 是扫描页文字识别结果的缓存，可随时删除（删了只是下次重建索引要重新识别，较慢）；备份运行库时不必带上。
 - 8000 打开的页面是旧的：重新 `npm --prefix frontend run build`，或开发时改用 5173。
 - 中文路径下 `npm run build` 直接退出（`-1073740791`）：Node 24.12.0 的已知问题，升级到 24.13.1 及以上。
 
