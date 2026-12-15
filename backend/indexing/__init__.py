@@ -11,12 +11,13 @@ from .chunks import build_chunks
 from .rules import build_rule_card
 from .structure import build_structure
 
-INDEX_VERSION = "cited-articles-v13"
+INDEX_VERSION = "cited-articles-v14"
 # 当前程序还能直接使用的旧版索引。每次升级 INDEX_VERSION 时决定：只改了解析、切分规则，
 # 快照和片段的字段及含义不变，就把上一版加进来（可兼容：启动只提示，管理员在知识库里逐步重建）；
 # 字段或含义变了就清空（必须全量重建：启动拦下，停后端运行 backend.reindex）。
-# v10 起节点 ID 格式未再变，v11～v13 只改了条款切分、落款、印章和图片区域的认定。
-COMPATIBLE_VERSIONS = frozenset({"short-ids-v10", "cited-articles-v11", "cited-articles-v12"})
+# v10 起节点 ID 格式未再变，v11～v14 只改了条款切分、落款、印章、图片区域、标题题注和附件说明的认定。
+COMPATIBLE_VERSIONS = frozenset({"short-ids-v10", "cited-articles-v11", "cited-articles-v12",
+                                 "cited-articles-v13"})
 OCR_WARNINGS = ["扫描识别的日期、数字和印章可能有误；高分不代表正确。",
                 "扫描页按单栏恢复，扫描表格和多栏需核对原文；文字页保留表格网格。"]
 

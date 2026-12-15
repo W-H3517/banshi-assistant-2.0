@@ -292,3 +292,92 @@ def test_right_side_short_line_after_annex_note_needs_blank_or_note_after():
                          ])]}]
     classify_layout(pages)
     assert all(b['kind'] == 'text' for b in pages[0]['blocks'])
+
+
+def ocr_page(lines):
+    """扫描首页：lines 为 (左, 右, 上, 下, 文字)，坐标按 600×2000 的页面。"""
+    return {'number': 1, 'width': 600, 'height': 2000, 'view_box': [0, 0, 600, 2000], 'ocr': True,
+            'blocks': [{'id': f'p1:b{i}', 'page': 1, 'kind': 'text', 'text': text,
+                        'boxes': [None] * len(text), 'confidence': .99, 'method': 'ocr',
+                        'edge': False, 'bbox': [x, y, x2, y2]}
+                       for i, (x, x2, y, y2, text) in enumerate(lines)]}
+
+
+def test_scanned_two_line_title_uses_line_height_and_centering():
+    """扫描件没有字号：首页字高明显大于正文、左右居中的两行合成标题，第二行不并进正文（结余国拨资金通知）。"""
+    from backend.parsing.layout import classify_layout
+
+    pages = [ocr_page([
+        (104, 486, 95, 129, '关于进一步优化国家科技计划项目结余'),
+        (172, 419, 130, 162, '国拨资金使用管理的通知'),
+        (76, 378, 180, 204, '各部门、各分院、北京工联科技有限公司：'),
+        (106, 481, 207, 234, '为进一步规范和优化我院承担的国家科技计划项目结'),
+        (76, 441, 236, 261, '题验收后结余国拨资金的使用和管理，现通知如下。'),
+        (109, 208, 266, 287, '一、适用范围'),
+        (108, 475, 293, 316, '本通知适用于所有由我院承担并已通过项目主管部门'),
+        (76, 470, 322, 346, '或项目管理专业机构组织的结题验收的国家科技计划。'),
+    ])]
+    parsed = assemble_document(pages, classify_layout(pages))
+    title, body = parsed['sections'][:2]
+    assert title['kind'] == 'document_title'
+    assert title['content'] == '关于进一步优化国家科技计划项目结余国拨资金使用管理的通知'
+    assert body['content'].startswith('各部门')
+
+
+def test_parenthesized_note_under_title_joins_title():
+    """标题正下方居中、整行加圆括号的题注并入标题；标题下居中的“第一章”不并入（八项规定实施办法）。"""
+    from backend.parsing.layout import classify_layout
+
+    pages = [ocr_page([
+        (106, 486, 94, 130, '中共中国工业互联网研究院委员会关于'),
+        (105, 486, 129, 162, '贯彻落实中央八项规定精神的实施办法'),
+        (246, 347, 171, 193, '(2023年修订)'),
+        (107, 529, 219, 245, '为深入学习贯彻习近平新时代中国特色社会主义思想和党的'),
+        (77, 409, 249, 272, '二十大精神，结合我院实际，制定本实施办法。'),
+    ])]
+    parsed = assemble_document(pages, classify_layout(pages))
+    assert parsed['sections'][0]['content'].endswith('实施办法(2023年修订)')
+    assert parsed['sections'][1]['content'].startswith('为深入学习')
+
+    pages = [ocr_page([
+        (106, 486, 94, 130, '中国工业互联网研究院档案管理办法'),
+        (250, 350, 171, 193, '第一章 总则'),
+        (77, 529, 219, 245, '第一条为规范档案管理，制定本办法。'),
+    ])]
+    parsed = assemble_document(pages, classify_layout(pages))
+    assert parsed['sections'][0]['content'] == '中国工业互联网研究院档案管理办法'
+    assert parsed['sections'][1]['content'] == '第一章 总则'
+
+
+def test_annex_note_lists_following_items_aligned_under_first_number():
+    """附件说明“附件：1.××”后逐行列出、序号与“1.”对齐的附件并入同一附件目录，不各成编号条目（信息发布平台管理办法）。"""
+    from backend.parsing.pages import extract_pages
+
+    raw = make_pdf_lines([(80, '附件：1.平台建设管理申请表'), (144, '2.后台管理员（宣传员）登记表'),
+                          (144, '3.信息发布保密审核稿签（试行）'), (144, '4.平台关闭/撤销审批表'),
+                          (144, '5.年审报告模板')])
+    pages = extract_pages(raw)
+    parsed = assemble_document(pages, '')
+    assert [s['content'] for s in parsed['sections']] == [
+        ('附件：1.平台建设管理申请表\n2.后台管理员（宣传员）登记表\n3.信息发布保密审核稿签（试行）'
+         '\n4.平台关闭/撤销审批表\n5.年审报告模板')]
+
+
+def make_pdf_lines(lines):
+    """文字 PDF：每行 (左边距, 文字)，字号 16。"""
+    from io import BytesIO
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
+
+    if "STSong-Light" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    stream = BytesIO()
+    page = canvas.Canvas(stream, pagesize=A4)
+    page.setFont("STSong-Light", 16)
+    for row, (left, text) in enumerate(lines):
+        page.drawString(left, A4[1] - 200 - row * 28, text)
+    page.save()
+    return stream.getvalue()
