@@ -1,6 +1,7 @@
 """片段标记：管理员把检索片段标为不参与检索或有问题，记录操作，重建索引后按正文重新挂上。
 
-不参与检索只影响搜索（含命中后顺带补读的后续片段）；模型按条款读全文时仍能看到这段原文。
+不参与检索只影响搜索（含命中后顺带补读的后续片段）；模型看原页时仍能看到这段原文。
+片段的不参与检索列由两处决定：片段标记设为不参与，或片段整个落在填表模板页上（见 forms.py）。
 """
 
 import hashlib
@@ -13,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 
 from .auth import current_user, require_staff
-from .db import Chunk, ChunkMark, ChunkMarkEvent, Document, User, now
+from .db import Chunk, ChunkMark, ChunkMarkEvent, Document, FormTemplate, User, now
 
 UserDep = Annotated[User, Depends(current_user)]
 SIMILAR = 0.8  # 正文有变化时，同页片段文字相似度达到此值才重新挂上
@@ -71,8 +72,27 @@ async def change_mark(session, mark, body, user):
     mark.updated_at, mark.updated_by = now(), user.id
     session.add_all([ChunkMarkEvent(mark_id=mark.id, actor_id=user.id, action=action, note=note)
                      for action, note in events])
-    if mark.chunk_id:
-        await session.execute(update(Chunk).where(Chunk.id == mark.chunk_id).values(excluded=mark.excluded))
+    await sync_excluded(session, mark.document_id)
+
+
+def on_template(pages, ranges):
+    """片段的页全部落在某个填表模板的页码范围内。"""
+    return any(first <= min(pages) and max(pages) <= last for first, last in ranges)
+
+
+async def sync_excluded(session, document_id):
+    """按片段标记和填表模板重算一份文档各片段的不参与检索列。"""
+    await session.flush()
+    marked = set(await session.scalars(select(ChunkMark.chunk_id).where(
+        ChunkMark.document_id == document_id, ChunkMark.excluded, ChunkMark.chunk_id.is_not(None))))
+    ranges = (await session.execute(select(FormTemplate.first_page, FormTemplate.last_page).where(
+        FormTemplate.document_id == document_id))).all()
+    chunks = (await session.execute(select(Chunk.id, Chunk.detail).where(
+        Chunk.document_id == document_id))).all()
+    excluded = [chunk.id for chunk in chunks
+                if chunk.id in marked or on_template(chunk.detail["pages"], ranges)]
+    await session.execute(update(Chunk).where(Chunk.document_id == document_id).values(
+        excluded=Chunk.id.in_(excluded)))
 
 
 @router.put("/api/documents/{document_id}/chunks/{ordinal}/mark")
@@ -149,15 +169,13 @@ async def delete_marks(session, document_id):
 
 
 async def relink(session, document_id):
-    """重建索引后把标记挂到新片段上，并写回片段的不参与检索列；须在同一事务内、片段已 flush 后调用。
+    """重建索引后把标记挂到新片段上，并重算片段的不参与检索列（含填表模板页）；须在同一事务内、片段已 flush 后调用。
 
     先找正文指纹相同的片段（同文多处取序号最接近的），再在同一页找文字相似度最高且不低于
     SIMILAR 的片段；都找不到则标为失效，保留快照等管理员复核。
     """
     marks = list(await session.scalars(select(ChunkMark).where(
         ChunkMark.document_id == document_id).order_by(ChunkMark.ordinal)))
-    if not marks:
-        return
     chunks = (await session.execute(select(Chunk.id, Chunk.ordinal, Chunk.page, Chunk.content).where(
         Chunk.document_id == document_id))).all()
     prints = {}
@@ -183,5 +201,4 @@ async def relink(session, document_id):
             session.add(ChunkMarkEvent(mark_id=mark.id, actor_id=None, action="relinked"))
         mark.chunk_id, mark.ordinal, mark.page, mark.lost = target.id, target.ordinal, target.page, False
         mark.content, mark.fingerprint = target.content, fingerprint(target.content)
-        if mark.excluded:
-            await session.execute(update(Chunk).where(Chunk.id == target.id).values(excluded=True))
+    await sync_excluded(session, document_id)

@@ -282,6 +282,9 @@ class ChatService:
                                 queue.put_nowait({"type": "source", **source})
                         titles = content["documents"]
                         rules = [rule for card in content.get("rule_cards", []) for rule in card["rules"]]
+                        for form in content.get("forms", []):
+                            for page in form["pages"]:
+                                cite(form["id"], page, form["title"], None)
                         for doc in content["items"] + rules:
                             for page in doc.get("pages", [doc.get("page")]):
                                 cite(doc["id"], page, doc.get("title") or titles[doc["id"]],

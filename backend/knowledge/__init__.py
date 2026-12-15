@@ -9,6 +9,7 @@ from ..parsing.ocr import LocalOCR
 from ..parsing.pool import ParsePool
 from .experiences import Experiences
 from .folders import FolderError, Folders
+from .forms import Forms
 from .library import DuplicateDocument, Library, public_document
 from .pages import Pages
 from .reading import Reading
@@ -19,7 +20,7 @@ __all__ = ["MAX_RESULTS", "DuplicateDocument", "FolderError", "KnowledgeBase", "
 logger = logging.getLogger(__name__)
 
 
-class KnowledgeBase(Library, Folders, Search, Reading, Pages, Experiences, Tables):
+class KnowledgeBase(Library, Folders, Search, Reading, Pages, Forms, Experiences, Tables):
     def __init__(self, db, embeddings, ocr=None, max_pages=MAX_PAGES, parse_workers=1):
         self.db = db
         self.max_pages = max_pages

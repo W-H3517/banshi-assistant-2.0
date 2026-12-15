@@ -113,6 +113,9 @@ def compact_search(content, listed, cited):
         listed.add(item["id"])
         experiences.append({"tags": item.get("tags", []), "citation": item["citation"]})
     result = {"compacted": COMPACT_NOTE, "items": items, "experiences": experiences}
+    if forms := content.get("forms"):
+        result["forms"] = [{"name": form["name"], "title": form["title"], "citation": form["citation"]}
+                           for form in forms]
     if omitted:
         result["omitted"] = f"另有 {omitted} 条命中未被回答引用，已省略"
     if repeated:

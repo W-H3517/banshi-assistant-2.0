@@ -9,7 +9,8 @@ import { ElMessage } from 'element-plus'
 import { VuePDF } from '@tato30/vue-pdf/minimal'
 import { getDocument, GlobalWorkerOptions, type PDFDocumentLoadingTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { api, isAbortError, sessionSignal, type Document } from '../api'
+import { api, isAbortError, sessionSignal, type Document, type FormTemplate } from '../api'
+import FormTemplateDialog from './FormTemplateDialog.vue'
 
 interface Region { page: number; x: number; y: number; width: number; height: number }
 interface Mark { id: string; excluded: boolean; problem: boolean; note: string; lost: boolean; updated_at: string; updated_by: string }
@@ -27,11 +28,15 @@ interface Chunk {
   boundary_status?: 'confirmed' | 'uncertain' | 'broken'; boundary_reasons?: string[]; warnings?: string[]
   /** 不参与检索及标记，只返回给管理员；员工拿不到不参与检索的片段。 */
   excluded?: boolean; mark?: Mark | null
+  /** 片段整个落在填表模板页上，因此不参与检索。 */
+  form_template?: boolean
 }
 interface Preview {
   pages: { number: number; width: number; height: number }[]
   chunks: Chunk[]; ocr_pages: number[]; warnings: string[]; document: Document
   removed_line_count?: number
+  /** 本文件的填表模板，只返回给管理员。 */
+  form_templates?: FormTemplate[]
 }
 
 const props = defineProps<{
@@ -71,6 +76,10 @@ const browsing = ref<Group | null>(null)
 const saving = ref(false)
 const noteDraft = ref('')
 const history = ref<MarkEvent[]>()
+const templateOpen = ref(false)
+const editing = ref<FormTemplate | null>(null)
+/** 模板首页 → 模板，用于在页面上方显示模板标签。 */
+const templateAt = computed(() => new Map((result.value?.form_templates || []).map(t => [t.first_page, t])))
 
 const cited = computed(() => {
   const focus = new Set(props.focusNodes || [])
@@ -87,7 +96,7 @@ const groups = computed(() => {
   const chunks = result.value?.chunks || []
   return {
     unlocated: chunks.filter(c => !c.regions.length).map(c => c.ordinal),
-    excluded: chunks.filter(c => c.excluded).map(c => c.ordinal),
+    excluded: chunks.filter(c => c.excluded && !c.form_template).map(c => c.ordinal),
     problem: chunks.filter(c => c.mark?.problem).map(c => c.ordinal),
   }
 })
@@ -210,6 +219,19 @@ async function loadHistory(event: Event) {
     if (!isAbortError(cause)) ElMessage.error(cause instanceof Error ? cause.message : '读取记录失败')
   }
 }
+function openTemplate(template: FormTemplate | null) {
+  editing.value = template
+  templateOpen.value = true
+}
+/** 模板改动后重新取预览（片段的不参与检索随之变化），保持当前位置。 */
+async function reloadPreview() {
+  try {
+    result.value = await api<Preview>(`/documents/${props.documentId}/chunk-preview`)
+    emit('marked')
+  } catch (cause) {
+    if (!isAbortError(cause)) ElMessage.error(cause instanceof Error ? cause.message : '刷新失败')
+  }
+}
 function pinAt(event: MouseEvent, number: number) {
   browsing.value = null
   pinnedGroup.value = hits(event, number)
@@ -317,6 +339,7 @@ onBeforeUnmount(() => {
           >{{ label }} {{ groups[group].length }}</el-button>
         </template>
       </template>
+      <el-button v-if="staff && mode === 'chunks'" size="small" @click="openTemplate(null)">标为填表模板</el-button>
       <span class="grow"></span>
       <template v-if="result">
         <span>第</span>
@@ -335,6 +358,9 @@ onBeforeUnmount(() => {
             v-for="item in result.pages" :key="item.number" :data-page="item.number" class="sheet"
             :style="{ width: `${pageWidth}px`, height: `${sheetHeight(item)}px` }"
           >
+            <button v-if="staff && templateAt.get(item.number)" class="template-tag" @click="openTemplate(templateAt.get(item.number)!)">
+              填表模板：{{ templateAt.get(item.number)!.name }}<template v-if="templateAt.get(item.number)!.last_page > item.number">（至第 {{ templateAt.get(item.number)!.last_page }} 页）</template> · 修改
+            </button>
             <VuePDF v-if="rendered.has(item.number)" ref="pdfPages" :pdf="pdf" :page="item.number" :width="pageWidth" :auto-destroy="false" @error="reportError">
               <template #overlay="{ width, height }">
                 <div
@@ -359,7 +385,8 @@ onBeforeUnmount(() => {
             <div class="detail-head">
               <strong>{{ cited.has(active.ordinal) ? '被引用片段' : `片段 ${active.ordinal + 1}` }}</strong>
               <span class="source-type" :class="{ scanned: active.scanned }">{{ active.scanned ? '扫描' : '文本' }}</span>
-              <span v-if="active.excluded" class="state excluded">不参与检索</span>
+              <span v-if="active.form_template" class="state excluded">填表模板页</span>
+              <span v-else-if="active.excluded" class="state excluded">不参与检索</span>
               <span v-if="active.mark?.problem" class="state problem">有问题</span>
               <span v-if="browsing && position >= 0" class="pill">{{ position + 1 }}/{{ sequence.length }}</span>
               <span class="grow"></span>
@@ -371,9 +398,10 @@ onBeforeUnmount(() => {
             <pre class="content">{{ active.body }}</pre>
             <div v-if="staff" class="marking">
               <div class="actions">
-                <el-button size="small" :loading="saving" @click="saveMark({ excluded: !active.excluded })">{{ active.excluded ? '恢复参与检索' : '不参与检索' }}</el-button>
+                <el-button v-if="!active.form_template" size="small" :loading="saving" @click="saveMark({ excluded: !active.excluded })">{{ active.excluded ? '恢复参与检索' : '不参与检索' }}</el-button>
                 <el-button size="small" :loading="saving" :type="active.mark?.problem ? 'default' : 'danger'" plain @click="saveMark({ problem: !active.mark?.problem })">{{ active.mark?.problem ? '取消有问题' : '标记有问题' }}</el-button>
               </div>
+              <p v-if="active.form_template" class="meta">这段在填表模板页上，不参与检索；撤销模板后恢复。</p>
               <template v-if="active.mark && (active.mark.problem || active.mark.excluded || active.mark.note)">
                 <el-input v-model="noteDraft" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" maxlength="500" placeholder="说明（可选），如：页眉混入正文" />
                 <div class="actions">
@@ -404,6 +432,10 @@ onBeforeUnmount(() => {
         </aside>
       </template>
     </div>
+    <FormTemplateDialog
+      v-if="result && staff" v-model="templateOpen" :document-id="documentId" :page-count="result.pages.length"
+      :page="currentPage" :template="editing" @changed="reloadPreview"
+    />
   </div>
 </template>
 
@@ -450,6 +482,7 @@ onBeforeUnmount(() => {
 .marking .actions .el-button { margin: 0; }
 .marking summary { color: var(--text-3); font-size: var(--fs-xs); cursor: pointer; }
 .meta { margin: 4px 0 0; color: var(--text-3); font-size: var(--fs-xs); }
+.template-tag { position: absolute; top: 6px; left: 6px; z-index: 2; padding: 2px 8px; border: 1px solid var(--primary); border-radius: var(--radius-s); background: var(--surface); color: var(--primary); font-size: var(--fs-xs); cursor: pointer; }
 .diagnostics dl { display: grid; grid-template-columns: 64px 1fr; gap: 6px 10px; margin: 0; color: var(--text-2); }
 .diagnostics dt { color: var(--text-3); }
 .diagnostics dd { margin: 0; }

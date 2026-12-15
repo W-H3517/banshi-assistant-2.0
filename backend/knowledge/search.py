@@ -405,6 +405,8 @@ class Search:
             "query_results": [{"query": q, "returned": sum(i in h["matched_queries"] for h in hits)}
                               for i, q in enumerate(queries)],
             "note": "命中数不表示依据齐全；规则卡为原文摘录，不保证自动识别所有效力关系。金额仍需核对适用范围与计算规则。"}
+        if forms := await self.search_forms(queries, document_id):
+            result["forms"] = forms
         if len(fresh) < len(documents):
             result["rule_cards_sent_before"] = [title for key, title in documents.items()
                                                 if key not in fresh]

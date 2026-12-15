@@ -44,6 +44,7 @@ from .db import now as now_iso
 from .experiences import router as experience_router
 from .feedback import router as feedback_router
 from .feedback import user_feedback
+from .forms import router as forms_router
 from .images import MAX_IMAGES, find_image, prepare_images
 from .knowledge import FolderError, KnowledgeBase, public_document
 from .logging_setup import LoggingRuntime
@@ -120,6 +121,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
         try:
             await db.initialize()
             app.state.db = db
+            app.state.settings = settings
             app.state.login_guard = LoginGuard()
             db.knowledge = await KnowledgeBase.create(db, settings)
             await db.knowledge.check_index()
@@ -420,6 +422,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
     app.include_router(experience_router)
     app.include_router(feedback_router)
     app.include_router(marks_router)
+    app.include_router(forms_router)
     app.include_router(users_router)
 
     frontend = ROOT / "frontend/dist"

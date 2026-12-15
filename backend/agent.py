@@ -49,6 +49,7 @@ items或experiences带reused时表示对话中此前已提供且仍在上下文�
 片段可能不完整，注意例外、适用范围及跨页条件；依据不足时说明缺失内容，并给出已有引用供用户核对原文。
 扫描资料的工具结果会附识别警告，日期、金额和盖章区域应提示核对原 PDF，不把识别分数视为正确性保证。
 检索片段不够判断时（表格错位或跨页、扫描识别不清、要看格式或印章），用 read_page 看原页核对；只看需要的页，每轮最多 5 张图片（含用户上传的图片）。看过的页照常用该页 citation 引用。
+搜索返回forms时是填表模板（制度附件里的空白申请表、预算表等）：name是表名，fields是要填的栏目，模板页原文不进items。用户问要交什么表、表怎么填时，用read_page看模板原页（模板页总给图片），回答写明表名和要填的栏目，并附模板的citation链接方便用户打开打印。
 回答引用写成 Markdown 链接并指出对应条款：链接文字写制度标题和页码，链接地址必须是检索结果中该条 citation 字段的原值，例如 [差旅费管理办法，第 7 页](/api/documents/8c4f2a1e-6d3b-4b7a-9e25-1f0a7c9d3e62#page=7)。
 链接地址只能照抄检索结果给出的地址，不要写字段名或自拟地址，也不要添加 citation: 前缀。
 先查完再回答：调用工具的同一次响应里不给结论，最多用一句话说明要查什么，例如“查一下订票要求”。
@@ -140,7 +141,7 @@ def create_agent(settings: Settings, user_id: str, db: Database, *, model=None):
     ) -> dict:
         """按1至4个查询混合检索正文；可限定文档或结构节点。每次模型响应最多调用一次。
 
-        同时返回experiences（经验片段），即使限定制度范围也检索经验。
+        同时返回experiences（经验片段），即使限定制度范围也检索经验；命中填表模板时另返回forms。
         返回documents（文件id到标题）、paths（多条命中共用的上级路径）、items（命中片段）、rule_cards（命中文件的规则原文，
         每份文件一次对话只附带一次）。同段多个子片段合为一组，内容相同的片段只列一条。
         items和experiences中reused=true的命中沿用上下文中已返回的正文，引用仍可使用。
@@ -190,13 +191,13 @@ def create_agent(settings: Settings, user_id: str, db: Database, *, model=None):
     async def read_page(ctx: RunContext, document_id: str, pages: list[int], image: bool = False) -> list:
         """看制度原文的整页：普通文字页返回该页全部文字，扫描页和含表格的页返回整页图片。
 
-        检索片段不够判断时用，例如表格错位或跨页、扫描识别不清、要看格式或印章。
+        检索片段不够判断时用，例如表格错位或跨页、扫描识别不清、要看格式或印章，以及看forms里的填表模板。
         每轮最多 5 张图片（含用户上传的图片）；名额用完时图片页标 skipped，不发送图片。
 
         Args:
             document_id: 检索结果 items 的 id（文件 id）。
             pages: PDF 物理页码，即 citation 里 #page= 后的数字；一次 1 至 3 页。
-            image: 普通文字页也要看图片（如核对格式、印章）时填 true；扫描页和表格页总是给图片。
+            image: 普通文字页也要看图片（如核对格式、印章）时填 true；填表模板页、扫描页和表格页总是给图片。
         """
         step = (ctx.run_id, ctx.run_step)
         if granted["step"] != step:
