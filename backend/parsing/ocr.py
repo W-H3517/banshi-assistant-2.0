@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 from urllib.request import urlopen
 
+import numpy as np
 import pypdfium2 as pdfium
 from rapidocr import RapidOCR
 
@@ -72,6 +73,22 @@ def char_boxes(text, words, sx, sy, view):
     return [None if char.isspace() else next(boxes) for char in text]
 
 
+SEAL_SHARE = .9  # 行内着墨像素几乎全是红色（黑字不到一成），认作印章上的字
+
+
+def seal_ink(pixels, box):
+    """按颜色认印章文字：行框内着墨像素（非白底）中红色（红通道明显高于绿、蓝）的占比。
+    印章压住的署名、日期黑字仍占三成以上（实测红色占 0.6～0.8），不会被当成印章；黑白扫描没有红色，占比为 0。"""
+    x0, y0, x1, y1 = (round(v) for v in box)
+    region = pixels[max(y0, 0):max(y1, 0), max(x0, 0):max(x1, 0)].astype(np.int16)
+    if not region.size:
+        return 0.0
+    r, g, b = region[..., 0], region[..., 1], region[..., 2]
+    red = (r >= 110) & (r - np.maximum(g, b) >= 60)
+    ink = red | (region.max(axis=2) < 160)
+    return float(red.sum() / ink.sum()) if ink.any() else 0.0
+
+
 class LocalOCR:
     """threads：每个模型用几个 CPU 线程。None 为原有设置：文字识别 2 线程，版面和表格模型由 onnxruntime 自定。"""
 
@@ -100,8 +117,8 @@ class LocalOCR:
                     for i, (text, score, box) in enumerate(zip(
                         result.txts, result.scores, result.boxes, strict=True))]
 
-    def find_tables(self, image, lines, to_pdf):
-        """扫描页上的表格（像素坐标的 OCR 行 → PDF 坐标的网格），模型首次使用时加载。"""
+    def find_regions(self, image, lines, to_pdf):
+        """扫描页版面：表格（像素坐标的 OCR 行 → PDF 坐标的网格）和图片区域里的行，模型首次使用时加载。"""
         with self.lock:
             if self.layout is None:
                 from rapid_layout import ModelType as LayoutType
@@ -117,7 +134,7 @@ class LocalOCR:
                 self.structure = RapidTable(RapidTableInput(
                     model_type=TableType.SLANETPLUS, model_dir_or_path=paths["Table.model_path"],
                     use_ocr=False, engine_cfg=engine))
-            return recognize_tables(image, lines, self.layout, self.structure, to_pdf)
+            return recognize_tables(image, lines, self.layout(np.asarray(image)), self.structure, to_pdf)
 
     def extract_pages(self, raw, max_pages):
         """在本进程里逐页解析（扫描页依次识别）。"""
@@ -140,20 +157,25 @@ class LocalOCR:
                 logger.info("扫描页未识别到文字，按空白页跳过 page=%d", number)
                 return [], []
             sx, sy = (view[2] - view[0]) / image.width, (view[3] - view[1]) / image.height
+            pixels = np.asarray(image)
             for line in lines:  # 先在像素坐标下识别表格，再统一换成 PDF 坐标
                 line["boxes"] = char_boxes(line["text"], line.pop("words"), 1, 1, (0, 0))
+                line["seal"] = seal_ink(pixels, bbox(line["polygon"])) > SEAL_SHARE
 
             def to_pdf(box):
                 return (box[0] * sx + view[0], box[1] * sy + view[1],
                         box[2] * sx + view[0], box[3] * sy + view[1])
 
-            tables = self.find_tables(image, lines, to_pdf)
+            tables, figures = self.find_regions(image, lines, to_pdf)
         finally:
             image.close()
         in_tables = {i for table in tables for i in table.pop("line_ids")}
+        for i in figures:  # 照片、二维码、示意图里的字：原页保留，不进正文
+            lines[i]["figure"] = True
         for line in lines:
             line["polygon"] = [[x * sx + view[0], y * sy + view[1]] for x, y in line["polygon"]]
             line["boxes"] = [None if b is None else list(to_pdf(b)) for b in line["boxes"]]
         lines = [line for i, line in enumerate(lines) if i not in in_tables]
-        logger.info("扫描页识别完成 page=%d lines=%d tables=%d", number, len(lines), len(tables))
+        logger.info("扫描页识别完成 page=%d lines=%d tables=%d figure_lines=%d",
+                    number, len(lines), len(tables), len(figures))
         return lines, tables
