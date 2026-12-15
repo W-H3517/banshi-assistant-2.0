@@ -15,8 +15,11 @@ from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Table, TableStyle
 
 from backend.images import DROPPED_NOTE, MAX_EDGE, limit_images, turn_image_count
+from tests import test_qwen4
 from tests.test_app import login
-from tests.test_qwen4 import data_uri, new_conversation, qwen, think_then_answer, think_then_call  # noqa: F401
+from tests.test_qwen4 import data_uri, new_conversation, think_then_answer, think_then_call
+
+qwen = test_qwen4.qwen  # 接到模拟 vLLM 的应用
 
 
 def two_page_pdf():
