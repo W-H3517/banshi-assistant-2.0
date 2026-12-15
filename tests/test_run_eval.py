@@ -1,0 +1,133 @@
+"""自动测评脚本：用模拟模型跑一遍“提问 → 反问代答 → 裁判 → 报告”，不连真实模型。"""
+
+import asyncio
+import json
+
+import httpx2
+from fastapi.testclient import TestClient
+from openpyxl import Workbook, load_workbook
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.deepseek import DeepSeekProvider
+
+from backend.agent import create_agent
+from backend.app import create_app
+from backend.config import Settings
+from scripts import run_eval
+from tests.test_app import TEST_PASSWORD, ensure_user, sse, tool
+
+HEADER = ["编号", "来源", "问题", "补全问法", "计分要点", "待确认要点", "依据", "期望行为", "问题标注", "答案标注",
+          "追问时的回答", "是否测评", "备注"]
+
+
+def make_cases(path):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "测评集"
+    sheet.append(HEADER)
+    sheet.append(["C01", "常见问题", "培训报销？", "外地培训报销要准备什么材料？", "★培训通知\n发票", "报销时限",
+                  "", "直接作答", "表述宽泛", "不全", "外地", "是", ""])
+    sheet.append(["C02", "常见问题", "不测这题", "", "", "", "", "", "清晰", "无答案", "", "否", ""])
+    book.save(path)
+
+
+class Bridge(httpx2.AsyncBaseTransport):
+    """把脚本的异步请求转给 TestClient（它负责应用的启动和 Cookie）。"""
+
+    def __init__(self, client):
+        self.client = client
+
+    async def handle_async_request(self, request):
+        response = await asyncio.to_thread(
+            self.client.request, request.method, request.url.raw_path.decode(),
+            content=request.read(), headers={"content-type": request.headers.get("content-type", "")})
+        # TestClient 已解压正文，去掉压缩相关的头。
+        headers = {key: value for key, value in response.headers.items()
+                   if key not in ("content-encoding", "content-length")}
+        return httpx2.Response(response.status_code, headers=headers, content=response.content)
+
+
+def test_load_cases_expands_variants_and_skips(tmp_path):
+    make_cases(tmp_path / "cases.xlsx")
+    runs = run_eval.load_cases(tmp_path / "cases.xlsx")
+    assert [(run["编号"], run["问法类型"], run["提问"]) for run in runs] == [
+        ("C01", "原问法", "培训报销？"), ("C01", "补全问法", "外地培训报销要准备什么材料？")]
+    assert runs[0]["计分要点"] == ["★培训通知", "发票"] and runs[0]["待确认要点"] == ["报销时限"]
+
+
+def test_score_grades_and_basis_hit():
+    run = {"计分要点": ["★培训通知", "发票"], "依据": "《中国工业互联网研究院培训费管理办法》"}
+    record = {"回答": "见[培训费管理办法，第 2 页](/api/documents/d1#page=2)", "错误": "", "工具": [], "追问": [],
+              "来源": [{"id": "d1", "kind": "document", "title": "培训费管理办法.pdf", "page": 2}]}
+    verdict = lambda *marks: {"结果": {"要点": [{"序号": i, "判定": m} for i, m in enumerate(marks, 1)]}}
+    good = run_eval.score(run, record, verdict("覆盖", "部分"))
+    assert (good["要点得分"], good["重点覆盖"], good["等级"]) == (0.75, 1.0, "一般")
+    assert good["检索到依据"] and good["引用了依据"] and good["有引用"]
+    assert run_eval.score(run, record, verdict("覆盖", "覆盖"))["等级"] == "好"
+    assert run_eval.score(run, record, verdict("说错", "覆盖"))["等级"] == "有错误"
+    assert run_eval.score(run, {**record, "错误": "超时"}, None)["等级"] == "失败"
+    assert run_eval.score({**run, "计分要点": []}, record, verdict())["等级"] == "只观察"
+
+
+def test_end_to_end_asks_follows_up_judges_and_reports(tmp_path, monkeypatch):
+    make_cases(tmp_path / "cases.xlsx")
+    calls = {}
+
+    def handler(request):
+        # 原问法先反问再作答；补全问法直接作答。
+        body = json.loads(request.content)
+        last = body["messages"][-1]
+        asked = any(message.get("tool_calls") and message["tool_calls"][0]["function"]["name"] == "ask_question"
+                    for message in body["messages"])
+        first_question = next(m["content"] for m in body["messages"] if m["role"] == "user")
+        calls[first_question] = calls.get(first_question, 0) + 1
+        if first_question == "培训报销？" and not asked:
+            return tool("ask_question", {"question": "是外地培训吗？"}, "ask1")
+        assert last["role"] == "tool"
+        return sse({"role": "assistant", "content": "请准备培训通知和发票。[培训办法，第 1 页](/api/documents/x#page=1)"})
+
+    def factory(settings, user_id, db):
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        model = OpenAIChatModel(settings.model, provider=DeepSeekProvider(api_key="test-key", http_client=client))
+        return create_agent(settings, user_id, db, model=model)
+
+    prompts = []
+
+    def judge_model(messages, info):
+        prompts.append(messages[-1].parts[-1].content)
+        return ModelResponse(parts=[TextPart(json.dumps({
+            "要点": [{"序号": 1, "判定": "覆盖"}, {"序号": 2, "判定": "覆盖"}],
+            "待确认要点": [{"序号": 1, "回答怎么说": "未提及"}], "行为": "直接作答", "行为合适": "是",
+            "标准答案之外": "", "疑似错误": "", "总评": "好"}, ensure_ascii=False))])
+
+    monkeypatch.setattr(run_eval, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(run_eval, "create_judge", lambda settings, effort: Agent(FunctionModel(judge_model)))
+    monkeypatch.setenv("EVAL_PASSWORD", TEST_PASSWORD)
+    settings = Settings(data_dir=tmp_path, api_key="test-key", opening_search=True)
+    with TestClient(create_app(settings, agent_factory=factory)) as client:
+        ensure_user(client, "alice")
+        argv = [str(tmp_path / "cases.xlsx"), "--user", "alice", "--base-url", "http://testserver", "--run", "t1"]
+        assert asyncio.run(run_eval.main(argv, transport=Bridge(client))) == 0
+        run_dir = tmp_path / "runs/t1"
+        original = json.loads((run_dir / "answers/C01-原问法.json").read_text(encoding="utf-8"))
+        assert original["追问"] == [{"问题": ["是外地培训吗？"], "代答": "外地"}]
+        assert original["回答"].startswith("请准备培训通知和发票")
+        assert original["会话链接"] == f"http://testserver/#/chat/{original['会话']}"
+        assert client.get(f"/api/conversations/{original['会话']}").json()["status"] == "idle"
+        # 裁判看到的回答去掉了链接地址，也看到了代答经过。
+        assert "/api/documents" not in prompts[0] and "测评代答：外地" in prompts[0]
+
+        # 同名重跑：回答和判分都用缓存，不再请求模型。
+        before = dict(calls)
+        asyncio.run(run_eval.main(argv, transport=Bridge(client)))
+        assert calls == before and len(prompts) == 2
+
+    book = load_workbook(run_dir / "测评报告-t1.xlsx")
+    assert book.sheetnames == ["汇总", "明细", "问法对比"]
+    detail = list(book["明细"].iter_rows(values_only=True))
+    columns = detail[0]
+    assert [row[columns.index("等级")] for row in detail[1:]] == ["好", "好"]
+    assert detail[1][columns.index("会话链接")] == "打开对话"
+    assert book["明细"].cell(2, columns.index("会话链接") + 1).hyperlink.target == original["会话链接"]
