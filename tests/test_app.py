@@ -69,6 +69,12 @@ def login(client, username="admin"):
     return response.json()
 
 
+def delete_selection(client, document_ids=(), folder_ids=(), contents="keep", dry_run=False):
+    return client.post("/api/library/deletions", json={
+        "document_ids": list(document_ids), "folder_ids": list(folder_ids),
+        "contents": contents, "dry_run": dry_run})
+
+
 def sse(delta, reason="stop"):
     body = {"id": "completion-test", "object": "chat.completion.chunk", "created": 1,
             "model": "deepseek-flash",
@@ -144,13 +150,12 @@ def test_delete_documents_permissions_indexes_and_restart(tmp_path):
         }).json()
         path = f"/api/documents/{initial[0]['id']}"
         client.post("/api/logout")
-        assert client.delete(path).status_code == 401
+        assert delete_selection(client, [initial[0]["id"]]).status_code == 401
         login(client, "alice")
-        assert client.delete(path).status_code == 403
+        assert delete_selection(client, [initial[0]["id"]]).status_code == 403
         login(client)
-        for doc in initial:
-            assert client.delete(f"/api/documents/{doc['id']}").status_code == 200
-        assert client.delete(path).status_code == 404
+        assert delete_selection(client, [doc["id"] for doc in initial]).status_code == 200
+        assert delete_selection(client, [initial[0]["id"]]).status_code == 404
         assert client.get(path).status_code == 404
         assert client.get(path + "/file").status_code == 404
         assert client.get(f"/api/conversations/{conversation['id']}").json()["transcript"] == transcript
@@ -284,7 +289,7 @@ def test_existing_database_records_seed_imports_without_duplicates(tmp_path):
     with TestClient(create_app(settings)) as client:
         login(client)
         assert client.get("/api/documents").json() == initial
-        assert client.delete(f"/api/documents/{initial[0]['id']}").status_code == 200
+        assert delete_selection(client, [initial[0]["id"]]).status_code == 200
     with TestClient(create_app(settings)) as client:
         login(client)
         assert len(client.get("/api/documents").json()) == 2
@@ -500,7 +505,8 @@ def test_folder_batch_builds_tree_parses_each_and_survives_restart(tmp_path):
         assert not (tmp_path / "uploads" / f"{result['items'][0]['id']}.pdf").exists()
         assert client.post(f"/api/document-batches/{batch['id']}/retry").json() == {"count": 1}
         wait_uploads(client)
-        assert client.delete(f"/api/folders/{folders['汇编']['id']}").status_code == 422
+        refused = delete_selection(client, folder_ids=[folders["汇编"]["id"]], contents="delete")
+        assert refused.status_code == 422 and refused.json()["detail"] == "有文件正在上传到“制度库/汇编”，请等上传和解析结束后再删除"
     with TestClient(create_app(settings)) as client:
         login(client)
         result = client.get(f"/api/document-batches/{batch['id']}").json()
@@ -522,20 +528,19 @@ def test_folders_rename_move_and_delete_rules(tmp_path):
         assert client.patch(f"/api/folders/{b['id']}", json={"name": "假期"}).json() == {
             "id": b["id"], "parent_id": None, "name": "假期"}
         doc = client.get("/api/documents").json()[0]
-        assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": b["id"]}).status_code == 200
+        move = {"document_ids": [doc["id"]], "folder_id": b["id"]}
+        assert client.post("/api/library/moves", json=move).status_code == 200
         assert client.get(f"/api/documents/{doc['id']}").json()["folder_id"] == b["id"]
-        refused = client.delete(f"/api/folders/{b['id']}")
-        assert refused.status_code == 422
-        assert refused.json()["detail"] == "目录下还有 1 份制度，不能删除，请先移走或删除"
-        assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": None}).status_code == 200
-        assert client.delete(f"/api/folders/{b['id']}").status_code == 200
-        assert client.patch(f"/api/documents/{doc['id']}", json={"folder_id": "missing"}).status_code == 404
+        assert client.post("/api/library/moves", json={**move, "folder_id": "missing"}).status_code == 404
+        assert delete_selection(client, folder_ids=[b["id"]]).status_code == 200
+        assert client.get(f"/api/documents/{doc['id']}").json()["folder_id"] is None
         uploaded = client.post("/api/documents", data={"folder_id": a["id"]}, files={
             "file": ("单份.pdf", make_pdf(["单份制度\n\n一、按目录上传。"]), "application/pdf")}).json()
         assert uploaded["folder_id"] == a["id"]
         login(client, "alice")
         assert [f["name"] for f in client.get("/api/folders").json()] == ["人事"]
-        assert client.delete(f"/api/folders/{a['id']}").status_code == 403
+        assert delete_selection(client, folder_ids=[a["id"]]).status_code == 403
+        assert client.post("/api/library/moves", json={"folder_ids": [a["id"]]}).status_code == 403
 
 
 def test_document_display_title_keeps_original_filename(tmp_path):

@@ -17,7 +17,7 @@ from backend.db import DocumentIndex
 from backend.indexing.structure import build_structure
 from backend.knowledge.outline import Outline
 from tests.pdf_helpers import make_pdf, text_sections
-from tests.test_app import login, sse, tool
+from tests.test_app import delete_selection, login, sse, tool
 
 
 @pytest.fixture
@@ -69,7 +69,7 @@ def test_long_article_grouping_scoped_search_and_lossless_read(app_client):
         client.portal.call(kb.read, target["chunk_id"], "node", 1, first["next_cursor"])
     with pytest.raises(ValueError, match="游标"):
         client.portal.call(kb.read, target["chunk_id"], "article", 1, "bad-cursor")
-    assert client.delete(f"/api/documents/{document_id}").status_code == 200
+    assert delete_selection(client, [document_id]).status_code == 200
     new_id = upload(client, raw)
     assert new_id != document_id
     with pytest.raises(ValueError, match="不存在"):
