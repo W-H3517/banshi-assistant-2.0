@@ -250,30 +250,34 @@ def plausible(grid):
     return len(set(values)) >= 4 and max(map(len, values)) <= MAX_CELL and rows >= 2
 
 
-def recognize_tables(image, lines, layout, structure, to_pdf):
-    """一页扫描图上的全部表格：返回 [{"bbox", "grid", "column_positions", "line_ids"}]。
+def recognize_tables(image, lines, found, structure, to_pdf):
+    """一页扫描图上的全部表格，以及版面模型认出的图片区域里的文字行。
 
     image 为 RGB 页面图，lines 为同一坐标系下的 OCR 行（polygon、boxes 为像素坐标），
-    to_pdf 把像素框 (x0, y0, x1, y1) 换成 PDF 坐标。line_ids 为落入表格、不再作正文的行：
-    过半的字落进单元格才算；表格框内其余的行（如被框进来的表题、表注）仍作正文。
+    found 为版面模型对整页的识别结果，to_pdf 把像素框 (x0, y0, x1, y1) 换成 PDF 坐标。
+    返回 (tables, figure_line_ids)：tables 为 [{"bbox", "grid", "column_positions", "line_ids"}]，
+    line_ids 为落入表格、不再作正文的行（过半的字落进单元格才算；表格框内其余的行如表题、表注仍作正文）；
+    figure_line_ids 为落在图片区域（照片、二维码、示意图）里、不进正文的行。
+    表格优先：版面模型偶尔把表格判为图片，所以图片区域先按表格识别一遍，认成表格就按表格输出，
+    认不成表格的才算图片；已认成表格的行不会再算作图片。
     """
     array = np.asarray(image)
-    found = layout(array)
+    gray = cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
     angle = skew_angle(lines)
-    # 有框线的表格以表格线为准（版面模型偶尔把表格判为图片）；其余表格区域来自版面模型。
-    boxes = ruled_regions(cv2.cvtColor(array, cv2.COLOR_RGB2GRAY))
-    boxes += [tuple(box) for box, label in zip(found.boxes, found.class_names)
-              if label == "table" and all(overlap(box, other) < .5 for other in boxes)]
-    tables = []
-    for box in sorted(boxes, key=lambda b: b[1]):
+
+    def inside(box):
+        x0, y0, x1, y1 = box
+        return [i for i, line in enumerate(lines)
+                if x0 <= np.mean([p[0] for p in line["polygon"]]) <= x1
+                and y0 <= np.mean([p[1] for p in line["polygon"]]) <= y1]
+
+    def table_at(box):
         x0, y0 = max(0, int(box[0]) - PAD), max(0, int(box[1]) - PAD)
         x1, y1 = min(array.shape[1], int(box[2]) + PAD), min(array.shape[0], int(box[3]) + PAD)
-        inside = [i for i, line in enumerate(lines)
-                  if x0 <= np.mean([p[0] for p in line["polygon"]]) <= x1
-                  and y0 <= np.mean([p[1] for p in line["polygon"]]) <= y1]
-        if not inside:
-            continue
-        crop = cv2.cvtColor(array[y0:y1, x0:x1], cv2.COLOR_RGB2GRAY)
+        members = inside((x0, y0, x1, y1))
+        if not members:
+            return None
+        crop = gray[y0:y1, x0:x1]
         # 纠偏：裁剪图与字坐标按同一矩阵旋转
         center = (crop.shape[1] / 2, crop.shape[0] / 2)
         matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
@@ -281,7 +285,7 @@ def recognize_tables(image, lines, layout, structure, to_pdf):
                               flags=cv2.INTER_LINEAR, borderValue=255)
         inverse = cv2.invertAffineTransform(matrix)
         chars, owners = [], []  # owners[i]：第 i 个字所属的 OCR 行
-        for line_index in inside:
+        for line_index in members:
             points = []
             for char, cx, cy in char_points(lines[line_index]):
                 px, py = matrix @ np.array([cx - x0, cy - y0, 1.0])
@@ -294,17 +298,36 @@ def recognize_tables(image, lines, layout, structure, to_pdf):
         if cells is None:
             cells = model_cells(structure, cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR))
         if not cells:
-            continue
+            return None
         values, placed = fill(cells, chars)
 
         grid = to_grid(cells, values, lambda box, inverse=inverse, origin=(x0, y0):
                        to_pdf(page_box(box, inverse, origin)))
         if len(grid) < 2 or len(grid[0]) < 2 or not plausible(grid):
-            continue
+            return None
         xs = sorted({cell["bbox"][0] for row in grid for cell in row if cell["bbox"]}
                     | {cell["bbox"][2] for row in grid for cell in row if cell["bbox"]})
-        tables.append({"bbox": list(to_pdf((x0, y0, x1, y1))), "grid": grid,
-                       "column_positions": xs,
-                       "line_ids": [i for i in inside if 2 * sum(
-                           owners[n] == i for n in placed) >= owners.count(i)]})
-    return tables
+        return {"bbox": list(to_pdf((x0, y0, x1, y1))), "grid": grid, "column_positions": xs,
+                "pixel_box": (x0, y0, x1, y1),
+                "line_ids": [i for i in members if 2 * sum(
+                    owners[n] == i for n in placed) >= owners.count(i)]}
+
+    # 有框线的表格以表格线为准；其余表格区域来自版面模型。
+    boxes = ruled_regions(gray)
+    boxes += [tuple(box) for box, label in zip(found.boxes, found.class_names)
+              if label == "table" and all(overlap(box, other) < .5 for other in boxes)]
+    tables = [table for table in map(table_at, sorted(boxes, key=lambda b: b[1])) if table]
+    figures = set()
+    for box, label in zip(found.boxes, found.class_names):
+        if label != "figure" or any(overlap(box, table["pixel_box"]) >= .5 for table in tables):
+            continue
+        table = table_at(tuple(box))
+        if table:
+            tables.append(table)
+        else:
+            figures.update(inside(box))
+    tables.sort(key=lambda table: table["pixel_box"][1])
+    claimed = {i for table in tables for i in table["line_ids"]}
+    for table in tables:
+        del table["pixel_box"]
+    return tables, sorted(figures - claimed)

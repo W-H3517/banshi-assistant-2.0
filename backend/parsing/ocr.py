@@ -114,8 +114,8 @@ class LocalOCR:
                     for i, (text, score, box) in enumerate(zip(
                         result.txts, result.scores, result.boxes, strict=True))]
 
-    def find_tables(self, image, lines, to_pdf):
-        """扫描页上的表格（像素坐标的 OCR 行 → PDF 坐标的网格），模型首次使用时加载。"""
+    def find_regions(self, image, lines, to_pdf):
+        """扫描页版面：表格（像素坐标的 OCR 行 → PDF 坐标的网格）和图片区域里的行，模型首次使用时加载。"""
         with self.lock:
             if self.layout is None:
                 from rapid_layout import ModelType as LayoutType
@@ -128,7 +128,7 @@ class LocalOCR:
                 self.structure = RapidTable(RapidTableInput(
                     model_type=TableType.SLANETPLUS, model_dir_or_path=paths["Table.model_path"],
                     use_ocr=False))
-            return recognize_tables(image, lines, self.layout, self.structure, to_pdf)
+            return recognize_tables(image, lines, self.layout(np.asarray(image)), self.structure, to_pdf)
 
     def extract_page(self, raw, number, view):
         """仅识别指定扫描页，输出与文字页共用的绝对坐标行；不参与文档组装。"""
@@ -156,13 +156,16 @@ class LocalOCR:
                 return (box[0] * sx + view[0], box[1] * sy + view[1],
                         box[2] * sx + view[0], box[3] * sy + view[1])
 
-            tables = self.find_tables(image, lines, to_pdf)
+            tables, figures = self.find_regions(image, lines, to_pdf)
         finally:
             image.close()
         in_tables = {i for table in tables for i in table.pop("line_ids")}
+        for i in figures:  # 照片、二维码、示意图里的字：原页保留，不进正文
+            lines[i]["figure"] = True
         for line in lines:
             line["polygon"] = [[x * sx + view[0], y * sy + view[1]] for x, y in line["polygon"]]
             line["boxes"] = [None if b is None else list(to_pdf(b)) for b in line["boxes"]]
         lines = [line for i, line in enumerate(lines) if i not in in_tables]
-        logger.info("扫描页识别完成 page=%d lines=%d tables=%d", number, len(lines), len(tables))
+        logger.info("扫描页识别完成 page=%d lines=%d tables=%d figure_lines=%d",
+                    number, len(lines), len(tables), len(figures))
         return lines, tables

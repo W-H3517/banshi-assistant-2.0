@@ -56,6 +56,16 @@ def test_detect_scanned_and_reject_encrypted_empty_and_broken_pdf():
     assert page["ocr"] and [b["method"] for b in page["blocks"]] == ["ocr"]
     with pytest.raises(InvalidPDF, match="OCR"):
         extract_pages(scanned.getvalue())
+
+    class FigureRecognizer:
+        def extract_page(self, raw, number, view):
+            return [{"text": "附件：院收款微信二维码", "confidence": .99, "boxes": [None] * 11,
+                     "polygon": [[10, 10], [200, 10], [200, 30], [10, 30]]},
+                    {"text": "推荐使用微信支付", "confidence": .99, "boxes": [None] * 8, "figure": True,
+                     "polygon": [[10, 100], [200, 100], [200, 130], [10, 130]]}], []
+
+    page, = extract_pages(scanned.getvalue(), FigureRecognizer())
+    assert [(b["kind"], "excluded_reason" in b) for b in page["blocks"]] == [("text", False), ("figure", True)]
     with pytest.raises(InvalidPDF, match="加密"):
         extract_pages(make_pdf(["保密制度"], encrypt=StandardEncryption("password")))
     blank = BytesIO()

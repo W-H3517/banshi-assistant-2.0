@@ -68,7 +68,7 @@ def native_blocks(page, info):
 
 
 def ocr_blocks(ocr, raw, info):
-    """扫描页：表格区域按单元格网格输出表格块，印章上的字单独标出，其余 OCR 行作正文。"""
+    """扫描页：表格区域按单元格网格输出表格块，印章上的字和图片区域里的字单独标出，其余 OCR 行作正文。"""
     lines, tables = ocr.extract_page(raw, info["number"], info["view_box"])
     blocks = [{"kind": "table", "bbox": table["bbox"], "method": "ocr", "confidence": None,
                "table_data": {"grid": table["grid"], "column_positions": table["column_positions"],
@@ -83,6 +83,8 @@ def ocr_blocks(ocr, raw, info):
                  "confidence": line["confidence"], "method": "ocr"}
         if line.get("seal"):  # 几乎全红的行：印章上的字或红色版头，不进正文，也不参与落款等版面判断
             block.update(kind="seal", excluded_reason="红色印章或版头文字（按颜色识别），原页保留")
+        elif line.get("figure"):  # 版面模型认出的图片区域（照片、二维码、示意图）里的字
+            block.update(kind="figure", excluded_reason="图片区域内的文字（按版面识别），原页保留")
         blocks.append(block)
     return blocks
 

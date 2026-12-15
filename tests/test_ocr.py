@@ -56,7 +56,7 @@ def fake_recognizer(monkeypatch):
         return lines
 
     monkeypatch.setattr(LocalOCR, "recognize", recognize)
-    monkeypatch.setattr(LocalOCR, "find_tables", lambda *args: [])
+    monkeypatch.setattr(LocalOCR, "find_regions", lambda *args: ([], []))
     return calls
 
 
