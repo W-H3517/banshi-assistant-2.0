@@ -11,6 +11,27 @@ ROOT = Path(__file__).resolve().parents[1]
 PROXY_SCHEMES = ("socks5h://", "socks5://", "http://", "https://")
 
 
+def positive(name, text, default):
+    """可选的正整数配置；留空用默认值。"""
+    if not text:
+        return default
+    if not text.isdigit() or int(text) < 1:
+        raise ValueError(f"{name} 必须为正整数或留空")
+    return int(text)
+
+
+def parse_options(values=None):
+    """解析提速相关配置（PARSE_WORKERS、PARSE_THREADS、EMBED_THREADS）；重建索引也用，不读聊天密钥。"""
+    values = dotenv_values(ROOT / ".env", encoding="utf-8-sig") if values is None else values
+
+    def value(name):
+        return os.getenv(name, values.get(name) or "").strip()
+
+    return {"parse_workers": positive("PARSE_WORKERS", value("PARSE_WORKERS"), 1),
+            "parse_threads": positive("PARSE_THREADS", value("PARSE_THREADS"), None),
+            "embed_threads": positive("EMBED_THREADS", value("EMBED_THREADS"), 2)}
+
+
 @dataclass
 class Settings:
     data_dir: Path = ROOT / "data/app"
@@ -28,6 +49,9 @@ class Settings:
     vllm_reasoning_effort: str | None = None  # None 表示不发送，使用服务端默认值
     opening_search: bool = False  # 每轮先用用户原话检索一次；暂停中，OPENING_SEARCH=on 开启
     upload_max_pages: int = 100  # 上传 PDF 的页数上限，UPLOAD_MAX_PAGES 设置，不超过解析硬上限 200
+    parse_workers: int = 1  # 同时解析的进程数，PARSE_WORKERS 设置；1 为在本进程一次解析一份、逐页识别
+    parse_threads: int | None = None  # 每个 OCR/版面/表格模型的线程数，PARSE_THREADS 设置；None 为原有设置
+    embed_threads: int = 2  # 嵌入模型线程数，EMBED_THREADS 设置；检索时算查询向量也用它
 
     @property
     def conversation_model(self):
@@ -70,7 +94,8 @@ class Settings:
         max_pages = value("UPLOAD_MAX_PAGES", "100")
         if not max_pages.isdigit() or not 1 <= int(max_pages) <= MAX_PAGES:
             raise ValueError(f"UPLOAD_MAX_PAGES 必须为 1 至 {MAX_PAGES} 的整数")
-        common = {"log_mode": log_mode, "opening_search": opening_search, "upload_max_pages": int(max_pages)}
+        common = {"log_mode": log_mode, "opening_search": opening_search, "upload_max_pages": int(max_pages),
+                  **parse_options(values)}
         provider = value("MODEL_PROVIDER", "deepseek")
         if provider not in ("deepseek", "openai", "ollama", "vllm"):
             raise ValueError("MODEL_PROVIDER 必须为 deepseek、openai、ollama 或 vllm")

@@ -67,9 +67,9 @@ def native_blocks(page, info):
     return blocks
 
 
-def ocr_blocks(ocr, raw, info):
-    """扫描页：表格区域按单元格网格输出表格块，印章上的字和图片区域里的字单独标出，其余 OCR 行作正文。"""
-    lines, tables = ocr.extract_page(raw, info["number"], info["view_box"])
+def ocr_blocks(ocr, source, info):
+    """扫描页：表格区域按单元格网格输出表格块，印章上的字和图片区域里的字单独标出，其余 OCR 行作正文。source 为 PDF 内容或文件路径。"""
+    lines, tables = ocr.extract_page(source, info["number"], info["view_box"])
     blocks = [{"kind": "table", "bbox": table["bbox"], "method": "ocr", "confidence": None,
                "table_data": {"grid": table["grid"], "column_positions": table["column_positions"],
                               "method": "ocr"},
@@ -100,7 +100,19 @@ def number_blocks(info):
 
 
 def extract_pages(raw, ocr=None, max_pages=MAX_PAGES):
-    """只打开一次 PDF：校验、逐页判断文字/扫描并提取页面块；max_pages 为上传配置的页数上限。"""
+    """校验并逐页提取页面块：文字页直接提取，扫描页逐页 OCR；max_pages 为上传配置的页数上限。"""
+    pages = read_pages(raw, max_pages)
+    for info in pages:
+        if info["ocr"]:
+            if ocr is None:
+                raise InvalidPDF(f"第 {info['number']} 页为扫描页，需要使用 OCR 解析")
+            info["blocks"] = ocr_blocks(ocr, raw, info)
+        number_blocks(info)
+    return pages
+
+
+def read_pages(raw, max_pages=MAX_PAGES):
+    """只打开一次 PDF：校验、逐页判断文字/扫描，提取文字页的页面块；扫描页留空待 OCR，尚未编号。"""
     if not raw.startswith(b"%PDF-"):
         raise InvalidPDF("文件不是有效的 PDF")
     pages, characters = [], 0
@@ -137,10 +149,4 @@ def extract_pages(raw, ocr=None, max_pages=MAX_PAGES):
         raise InvalidPDF("PDF 中没有可提取的文字")
     if characters > 1_000_000:
         raise InvalidPDF("PDF 文字过多，请按制度拆分后上传")
-    for info in pages:
-        if info["ocr"]:
-            if ocr is None:
-                raise InvalidPDF(f"第 {info['number']} 页为扫描页，需要使用 OCR 解析")
-            info["blocks"] = ocr_blocks(ocr, raw, info)
-        number_blocks(info)
     return pages

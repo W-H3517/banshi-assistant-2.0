@@ -6,6 +6,7 @@ import logging
 from ..embeddings import LocalEmbeddings
 from ..parsing import MAX_PAGES
 from ..parsing.ocr import LocalOCR
+from ..parsing.pool import ParsePool
 from .experiences import Experiences
 from .folders import FolderError, Folders
 from .library import DuplicateDocument, Library, public_document
@@ -18,19 +19,30 @@ logger = logging.getLogger(__name__)
 
 
 class KnowledgeBase(Library, Folders, Search, Reading, Experiences, Tables):
-    def __init__(self, db, embeddings, ocr=None, max_pages=MAX_PAGES):
+    def __init__(self, db, embeddings, ocr=None, max_pages=MAX_PAGES, parse_workers=1):
         self.db = db
         self.max_pages = max_pages
         self.embeddings = embeddings
-        self.ocr = ocr
+        self.ocr = ocr  # 本进程的 LocalOCR，或 PARSE_WORKERS 大于 1 时的多进程 ParsePool
+        self.parse_workers = parse_workers
         # upload_lock：目录、制度的增删改和入库写库，只包短暂的数据库操作；
-        # parse_lock：PDF 解析和算向量，一次只解析一份，避免占满 CPU。
+        # parse_slots：PDF 解析和算向量，最多同时解析 parse_workers 份（默认一份）。
         self.upload_lock = asyncio.Lock()
-        self.parse_lock = asyncio.Lock()
+        self.parse_slots = asyncio.Semaphore(parse_workers)
         self.term_cache = {}  # 片段 ID → 分词结果；片段内容不变，资料删除或重置时清空
 
     @classmethod
     async def create(cls, db, settings):
         logger.info("加载本地中文嵌入模型")
-        embeddings = await asyncio.to_thread(LocalEmbeddings, settings.model_cache_dir)
-        return cls(db, embeddings, LocalOCR(settings.model_cache_dir), settings.upload_max_pages)
+        embeddings = await asyncio.to_thread(
+            LocalEmbeddings, settings.model_cache_dir, threads=settings.embed_threads)
+        workers, threads = settings.parse_workers, settings.parse_threads
+        ocr = (ParsePool(settings.model_cache_dir, workers, threads) if workers > 1
+               else LocalOCR(settings.model_cache_dir, threads))
+        logger.info("解析设置：同时解析 %d 份，模型线程 %s，嵌入线程 %d",
+                    workers, threads or "原有设置", settings.embed_threads)
+        return cls(db, embeddings, ocr, settings.upload_max_pages, workers)
+
+    def close(self):
+        if isinstance(self.ocr, ParsePool):
+            self.ocr.close()

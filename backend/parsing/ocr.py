@@ -10,7 +10,7 @@ import numpy as np
 import pypdfium2 as pdfium
 from rapidocr import RapidOCR
 
-from .pages import InvalidPDF
+from .pages import InvalidPDF, extract_pages
 from .scan_tables import recognize_tables
 
 logger = logging.getLogger(__name__)
@@ -90,8 +90,11 @@ def seal_ink(pixels, box):
 
 
 class LocalOCR:
-    def __init__(self, cache_dir):
+    """threads：每个模型用几个 CPU 线程。None 为原有设置：文字识别 2 线程，版面和表格模型由 onnxruntime 自定。"""
+
+    def __init__(self, cache_dir, threads=None):
         self.cache_dir = cache_dir
+        self.threads = threads
         self.engine = self.layout = self.structure = None
         self.lock = threading.Lock()
 
@@ -103,7 +106,7 @@ class LocalOCR:
                     **{key: paths[key] for key in ("Det.model_path", "Rec.model_path", "Cls.model_path")},
                     "Global.max_side_len": 4000,
                     "Global.log_level": "warning",
-                    "EngineConfig.onnxruntime.intra_op_num_threads": 2,
+                    "EngineConfig.onnxruntime.intra_op_num_threads": self.threads or 2,
                     "EngineConfig.onnxruntime.inter_op_num_threads": 1,
                 })
             result = self.engine(image, return_word_box=True)
@@ -123,16 +126,23 @@ class LocalOCR:
                 from rapid_table import ModelType as TableType
                 from rapid_table import RapidTable, RapidTableInput
                 paths = model_paths(self.cache_dir)
+                engine = ({"intra_op_num_threads": self.threads, "inter_op_num_threads": 1}
+                          if self.threads else {})
                 self.layout = RapidLayout(RapidLayoutInput(
-                    model_type=LayoutType.PP_LAYOUT_CDLA, model_dir_or_path=paths["Layout.model_path"]))
+                    model_type=LayoutType.PP_LAYOUT_CDLA, model_dir_or_path=paths["Layout.model_path"],
+                    engine_cfg=engine))
                 self.structure = RapidTable(RapidTableInput(
                     model_type=TableType.SLANETPLUS, model_dir_or_path=paths["Table.model_path"],
-                    use_ocr=False))
+                    use_ocr=False, engine_cfg=engine))
             return recognize_tables(image, lines, self.layout(np.asarray(image)), self.structure, to_pdf)
 
-    def extract_page(self, raw, number, view):
-        """仅识别指定扫描页，输出与文字页共用的绝对坐标行；不参与文档组装。"""
-        with PDFIUM_LOCK, pdfium.PdfDocument(raw) as document:
+    def extract_pages(self, raw, max_pages):
+        """在本进程里逐页解析（扫描页依次识别）。"""
+        return extract_pages(raw, self, max_pages)
+
+    def extract_page(self, source, number, view):
+        """仅识别指定扫描页（source 为 PDF 内容或文件路径），输出与文字页共用的绝对坐标行；不参与文档组装。"""
+        with PDFIUM_LOCK, pdfium.PdfDocument(source) as document:
             page = document[number - 1]
             width, height = page.get_size()
             if width * height * (300 / 72) ** 2 > 40_000_000:

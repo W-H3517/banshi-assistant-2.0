@@ -11,7 +11,7 @@ from pathlib import Path
 
 from sqlalchemy import delete, select, text
 
-from .config import Settings
+from .config import Settings, parse_options
 from .db import Chunk, Database, Document, DocumentIndex
 from .knowledge import KnowledgeBase
 from .marks import relink
@@ -26,11 +26,18 @@ async def rebuild(db, settings):
         originals = (await session.execute(select(
             Document.id, Document.filename, Document.sha256, Document.original,
         ).order_by(Document.id))).all()
-    prepared = []
-    for number, (document_id, filename, digest, raw) in enumerate(originals, 1):
-        print(f"[{number}/{len(originals)}] 解析及建立向量：{filename}", flush=True)
-        _, snapshot, vectors = await kb.prepare(filename, raw)
-        prepared.append((document_id, digest, snapshot, vectors))
+
+    async def prepare(number, document_id, filename, digest, raw):
+        # 最多同时解析 PARSE_WORKERS 份；结果按原顺序收集。
+        async with kb.parse_slots:
+            print(f"[{number}/{len(originals)}] 解析及建立向量：{filename}", flush=True)
+            _, snapshot, vectors = await kb.prepare(filename, raw)
+        return document_id, digest, snapshot, vectors
+
+    try:
+        prepared = await asyncio.gather(*(prepare(number, *row) for number, row in enumerate(originals, 1)))
+    finally:
+        kb.close()
     async with db.sessions() as session:
         # SQLite 显式写事务，避免检查与替换之间有上传/删除穿插；异常（含删除后的异常）均回滚。
         await session.execute(text("BEGIN IMMEDIATE"))
@@ -65,7 +72,8 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Settings().data_dir)
     args = parser.parse_args()
-    settings = Settings(data_dir=args.data_dir)  # 不加载 .env 或外部聊天密钥
+    # 不加载外部聊天密钥；只从 .env 读解析提速配置。
+    settings = Settings(data_dir=args.data_dir, **parse_options())
     db = Database(settings)
     if check_port():
         raise SystemExit(f"后端正在运行（端口 {PORT} 被占用），请先停止后端再重建。")
