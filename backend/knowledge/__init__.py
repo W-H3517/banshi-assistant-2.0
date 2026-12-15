@@ -14,6 +14,7 @@ from .forms import Forms
 from .library import DuplicateDocument, Library, public_document
 from .pages import Pages
 from .reading import Reading
+from .review import Review
 from .search import MAX_RESULTS, Search, terms
 from .tables import Tables
 
@@ -21,7 +22,7 @@ __all__ = ["MAX_RESULTS", "DuplicateDocument", "FolderError", "KnowledgeBase", "
 logger = logging.getLogger(__name__)
 
 
-class KnowledgeBase(Library, Folders, Curation, Search, Reading, Pages, Forms, Experiences, Tables):
+class KnowledgeBase(Library, Folders, Curation, Review, Search, Reading, Pages, Forms, Experiences, Tables):
     def __init__(self, db, embeddings, ocr=None, max_pages=MAX_PAGES, parse_workers=1):
         self.db = db
         self.max_pages = max_pages

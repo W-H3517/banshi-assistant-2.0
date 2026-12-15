@@ -28,7 +28,9 @@ export interface Conversation {
   feedback: Record<number, Rating>
 }
 /** folder_id 为所在目录，null 表示根目录。 */
-export interface Document { id: string; folder_id: string | null; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number }
+/** 人工校验状态：none 未校验、done 已校验、stale 校验后重建过索引（待复核）；只有管理员拿得到。 */
+export interface Review { state: 'none' | 'done' | 'stale'; at?: string; by?: string }
+export interface Document { id: string; folder_id: string | null; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number; review?: Review }
 
 /** 填表模板：管理员标出的空白表格页；document_title 只在全部模板列表里有。 */
 export interface FormTemplate {
