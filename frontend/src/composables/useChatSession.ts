@@ -114,6 +114,8 @@ export function useChatSession() {
       convo.transcript.push({ role: 'assistant', text: '', tools: [], sources: [] })
       const message = convo.transcript[convo.transcript.length - 1] as Required<Message>
       convo.status = 'running'; convo.error = ''; chat.draft = ''
+      // 在归档的对话里继续提问，后端会取消归档；侧边栏按本地对象立即显示到正常列表。
+      convo.archived = false
       // 后端在本轮答完时才按第一句定标题；生成中可以切走，先在本地按同样规则显示，便于在侧边栏找到。
       if (convo.title === '新对话' && !answering) {
         convo.title = prompt.slice(0, 30) || '图片提问'

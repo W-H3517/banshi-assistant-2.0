@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from backend.agent import create_agent
 from backend.app import create_app
@@ -608,3 +608,51 @@ def test_upload_rejects_pdf_over_configured_page_limit(tmp_path):
             "file": ("两页.pdf", make_pdf(["两页制度\n\n第一页。", "第二页。"]), "application/pdf")})
         assert response.status_code == 422
         assert response.json()["detail"] == "PDF 页数必须在 1 至 1 页之间，本文件 2 页"
+
+
+def test_archive_conversation_and_continue_unarchives(tmp_path):
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        return sse({"role": "assistant", "content": "直接回答"})
+
+    def factory(settings, user_id, db):
+        model = OpenAIChatModel(settings.model, provider=DeepSeekProvider(
+            api_key="test-key", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))))
+        return create_agent(settings, user_id, db, model=model)
+
+    with TestClient(create_app(Settings(data_dir=tmp_path, api_key="test-key"), agent_factory=factory)) as client:
+        login(client, "alice")
+        conversation = client.post("/api/conversations").json()
+        assert conversation["archived"] is False
+        path = f"/api/conversations/{conversation['id']}"
+        assert client.post(path + "/archive", json={"archived": True}).json() == {"ok": True}
+        assert client.get("/api/conversations").json()[0]["archived"] is True
+        assert client.get(path).json()["archived"] is True
+        # 别人不能归档
+        login(client, "bob")
+        assert client.post(path + "/archive", json={"archived": False}).status_code == 404
+        login(client, "alice")
+        # 在归档的对话里继续提问，自动回到正常列表
+        assert '"type": "done"' in client.post(path + "/turn", json={"prompt": "你好"}).text
+        assert client.get(path).json()["archived"] is False
+        client.post(path + "/archive", json={"archived": True})
+        assert client.post(path + "/archive", json={"archived": False}).json() == {"ok": True}
+        assert client.get(path).json()["archived"] is False
+
+
+def test_running_conversation_cannot_be_archived(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        login(client, "alice")
+        conversation = client.post("/api/conversations").json()
+        db = client.app.state.db
+
+        async def mark_running():
+            async with db.sessions.begin() as session:
+                await session.execute(update(Conversation).where(
+                    Conversation.id == conversation["id"]).values(status="running"))
+        client.portal.call(mark_running)
+        response = client.post(f"/api/conversations/{conversation['id']}/archive", json={"archived": True})
+        assert response.status_code == 409

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User, Flag, Loading } from '@element-plus/icons-vue'
+import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User, Flag, ArrowRight } from '@element-plus/icons-vue'
 import type { Conversation } from '../api'
 import { guard } from '../feedback'
 import { clearSession, loadWorkspace } from '../session'
 import { useAuthStore } from '../stores/auth'
 import { useChatStore } from '../stores/chat'
 import { useLibraryStore } from '../stores/library'
+import ConversationItem from '../components/ConversationItem.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -20,15 +21,20 @@ const title = computed(() => route.name === 'chat' && chat.current ? chat.curren
 const subtitle = computed(() => route.name === 'chat' && chat.current ? '' : route.meta.title?.[1] || '')
 /** “办事助手”回到当前会话；没有打开的会话时是新对话。 */
 const chatLink = computed<RouteLocationRaw>(() => ({ name: 'chat', params: chat.current ? { id: chat.current.id } : {} }))
-/** 会话按最后更新时间分成今天和更早两组。 */
+/** 是否已归档：本页生成中的对话以内存里的对象为准（继续提问时已取消归档）。 */
+const isArchived = (c: Conversation) => chat.live[c.id]?.archived ?? c.archived
+/** 未归档的会话按最后更新时间分成今天和更早两组。 */
 const groups = computed(() => {
   const today = new Date().toDateString()
   const recent: Conversation[] = [], earlier: Conversation[] = []
-  for (const item of chat.conversations) {
+  for (const item of chat.conversations.filter(c => !isArchived(c))) {
     (new Date(item.updated_at).toDateString() === today ? recent : earlier).push(item)
   }
   return [{ label: '今天', items: recent }, { label: '更早', items: earlier }].filter(group => group.items.length)
 })
+const archivedItems = computed(() => chat.conversations.filter(isArchived))
+/** “已归档”分组默认收起。 */
+const showArchived = ref(false)
 
 watch(() => route.fullPath, () => { mobileOpen.value = false })
 
@@ -86,16 +92,15 @@ onMounted(() => guard(loadWorkspace))
         <p v-if="!chat.conversations.length" class="empty">还没有对话，从第一个问题开始</p>
         <template v-for="group in groups" :key="group.label">
           <div class="group-label">{{ group.label }}</div>
-          <button
-            v-for="c in group.items" :key="c.id" :title="chat.live[c.id]?.title ?? c.title"
-            :class="{ on: chat.current?.id === c.id }" @click="router.push({ name: 'chat', params: { id: c.id } })"
-          >
-            <span>{{ chat.live[c.id]?.title ?? c.title }}</span>
-            <small v-if="chat.queued.includes(c.id)" class="state">排队中</small>
-            <el-icon v-else-if="chat.live[c.id]" class="state is-loading" title="正在生成"><Loading /></el-icon>
-            <i v-else-if="chat.unseen.includes(c.id)" class="dot unseen" title="有新回答"></i>
-            <i v-else-if="c.status === 'waiting'" class="dot" title="等待你的回答"></i>
+          <ConversationItem v-for="c in group.items" :key="c.id" :conversation="c" />
+        </template>
+        <template v-if="archivedItems.length">
+          <button class="group-label archived-toggle" type="button" :aria-expanded="showArchived" @click="showArchived = !showArchived">
+            已归档 {{ archivedItems.length }}<el-icon :class="{ open: showArchived }"><ArrowRight /></el-icon>
           </button>
+          <template v-if="showArchived">
+            <ConversationItem v-for="c in archivedItems" :key="c.id" :conversation="c" />
+          </template>
         </template>
       </div>
       <div class="user-bar">
@@ -136,13 +141,10 @@ nav .el-icon { font-size: 18px; }
 .history { flex: 1; min-height: 0; overflow: auto; }
 .group-label { padding: 8px 10px 6px; font-size: var(--fs-xs); color: var(--text-3); }
 .empty { margin: 0; padding: 12px 10px; font-size: var(--fs-s); color: var(--text-3); }
-.history button { width: 100%; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--radius-s); background: none; font-size: var(--fs-s); color: var(--text-2); text-align: left; }
-.history button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.history button:hover:not(:disabled) { background: var(--hover-fill); }
-.history button.on { background: var(--selected-fill); color: var(--text); }
-.history .dot { flex-shrink: 0; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--warn); }
-.history .dot.unseen { background: var(--primary); }
-.history .state { flex-shrink: 0; margin-left: auto; font-size: var(--fs-xs); color: var(--text-3); }
+.archived-toggle { width: 100%; display: flex; align-items: center; gap: 4px; margin-top: 6px; border: 0; background: none; text-align: left; cursor: pointer; }
+.archived-toggle:hover { color: var(--text-2); }
+.archived-toggle .el-icon { transition: transform .15s; }
+.archived-toggle .el-icon.open { transform: rotate(90deg); }
 
 .user-bar { display: flex; align-items: center; gap: 10px; padding: 14px 8px; border-top: 1px solid var(--border); }
 .avatar { flex-shrink: 0; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-size: var(--fs-s); font-weight: 600; }

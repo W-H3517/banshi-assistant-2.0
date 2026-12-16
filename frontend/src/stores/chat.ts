@@ -49,6 +49,12 @@ export const useChatStore = defineStore('chat', {
     startNew() {
       this.current = null; this.draft = ''; this.draftImages = []; this.answers = {}
     },
+    /** 归档或取消归档；生成中、排队中的对话不能归档（侧边栏不给按钮，后端也会拒绝）。 */
+    async archive(id: string, archived: boolean) {
+      await api(`/conversations/${id}/archive`, { method: 'POST', body: JSON.stringify({ archived }) })
+      if (this.current?.id === id) this.current.archived = archived
+      await this.list()
+    },
     /** 等轮到这个会话开始生成：有空位立即开始，否则排队。返回 false 表示排队期间被取消。 */
     waitTurn(id: string): Promise<boolean> {
       if (this.streaming.length < MAX_PARALLEL) {

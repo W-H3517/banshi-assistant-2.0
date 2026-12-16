@@ -321,6 +321,8 @@ class Conversation(Base):
     pending: Mapped[list] = mapped_column(JSON, default=list)
     requests: Mapped[int] = mapped_column(default=0)
     error: Mapped[str] = mapped_column(default="")
+    # 员工自己归档的对话：只影响本人侧边栏的分组，不删除；继续提问时自动取消归档。
+    archived: Mapped[bool] = mapped_column(default=False)
 
 
 class AnswerFeedback(Base):
@@ -369,6 +371,7 @@ ADDED_COLUMNS = {
     "documents": {"reviewed_at": "VARCHAR", "reviewed_by": "VARCHAR",
                   "reviewed_generation": "VARCHAR"},
     "upload_batches": {"kind": "VARCHAR NOT NULL DEFAULT 'upload'"},
+    "conversations": {"archived": "BOOLEAN NOT NULL DEFAULT 0"},
 }
 
 

@@ -61,7 +61,7 @@ async def owned(db, conversation_id, user_id):
 
 def detail(conversation):
     return {key: getattr(conversation, key) for key in (
-        "id", "title", "updated_at", "status", "transcript", "pending", "error",
+        "id", "title", "updated_at", "status", "transcript", "pending", "error", "archived",
     )}
 
 
@@ -103,7 +103,7 @@ class ChatService:
             reserved = await session.execute(update(Conversation).where(
                 Conversation.id == conversation_id, Conversation.user_id == user.id,
                 Conversation.status.in_(["idle", "waiting", "failed", "interrupted"]),
-            ).values(status="running", error=""))
+            ).values(status="running", error="", archived=False))  # 在归档的对话里继续提问即取消归档
             if reserved.rowcount != 1:
                 exists = await session.scalar(select(Conversation.id).where(
                     Conversation.id == conversation_id, Conversation.user_id == user.id,
