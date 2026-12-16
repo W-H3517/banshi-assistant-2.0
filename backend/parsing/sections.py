@@ -146,6 +146,21 @@ def assemble_document(pages, title):
                 and not re.search(r"[。！？；;：:，,]", text)
                 and not item_marker(text) and not structural(block, text))
 
+    def annex_list(block):
+        """附件说明“附件：1.××”：记下首个附件序号的左边位置，后续附件逐行列出、序号与它对齐（GB/T 9704 7.3.4）。"""
+        match = re.match(r"^附件\s*[:：]\s*(\d+)[.．、]", block["text"])
+        if not match or int(match[1]) != 1:
+            return None
+        box = block.get("boxes", [None] * len(block["text"]))[match.start(1)]
+        return {"left": box[0], "next": 2, "page": block["page"]} if box else None
+
+    def annex_list_item(block):
+        """附件说明的下一项：序号接着往下数，左边与“1.”对齐（相差不超过一个字宽）。"""
+        listed, marker = current["annex_list"], item_marker(block["text"])
+        return (marker is not None and marker[0] == 2 and marker[1] == listed["next"]
+                and block["page"] == listed["page"] and block.get("bbox")
+                and abs(block["bbox"][0] - listed["left"]) <= block["bbox"][3] - block["bbox"][1])
+
     def next_item_follows(index):
         """新段落（缩进或换页）之后是否还有本组的下一项：先遇到结构标记或同级/更高级编号即停。"""
         for block in blocks[index + 1:]:
@@ -219,6 +234,10 @@ def assemble_document(pages, title):
         elif re.match(r"^附件\s*[:：]", text):
             begin("附件目录", "text")
             append(block)
+            current["annex_list"] = annex_list(block)
+        elif current is not None and current.get("annex_list") and annex_list_item(block):
+            current["annex_list"]["next"] += 1
+            append(block, "\n")
         elif current is not None and current.get("annex") and title_line(block):
             append(block, " " if len(current["source_spans"]) == 1 else "")
         elif heading_level(text) is not None:
