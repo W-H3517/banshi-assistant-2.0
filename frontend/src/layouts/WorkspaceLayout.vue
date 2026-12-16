@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User, Flag } from '@element-plus/icons-vue'
+import { ChatDotRound, Collection, Plus, SwitchButton, Key, Menu, EditPen, Tickets, Finished, ChatLineSquare, User, Flag, Loading } from '@element-plus/icons-vue'
 import type { Conversation } from '../api'
 import { guard } from '../feedback'
 import { clearSession, loadWorkspace } from '../session'
@@ -33,7 +33,6 @@ const groups = computed(() => {
 watch(() => route.fullPath, () => { mobileOpen.value = false })
 
 function newChat() {
-  if (chat.sending) return
   chat.startNew()
   void router.push({ name: 'chat' })
 }
@@ -41,8 +40,8 @@ async function logout() {
   if (chat.signingOut) return
   chat.signingOut = true
   try {
-    // 生成中先停止后端生成再退出。本页的流随后照常收尾，退出失败时界面即可继续使用。
-    if (chat.busy && chat.current) await chat.stop()
+    // 先取消排队、停止所有生成中的对话再退出。本页的流随后照常收尾，退出失败时界面即可继续使用。
+    await chat.stopAll()
     await auth.logout()
   } finally { chat.signingOut = false }
   clearSession()
@@ -56,7 +55,7 @@ onMounted(() => guard(loadWorkspace))
     <div v-if="mobileOpen" class="shade" @click="mobileOpen = false"></div>
     <aside class="sidebar" :class="{ open: mobileOpen }">
       <div class="logo"><div class="logo-mark">办</div><div>办事助手<small>部门工作台</small></div></div>
-      <el-button class="new-chat" type="primary" :icon="Plus" :disabled="chat.sending" @click="newChat">新对话</el-button>
+      <el-button class="new-chat" type="primary" :icon="Plus" @click="newChat">新对话</el-button>
       <nav aria-label="主导航">
         <button :class="{ on: route.name === 'chat' }" @click="router.push(chatLink)">
           <el-icon><ChatDotRound /></el-icon>办事助手
@@ -88,10 +87,14 @@ onMounted(() => guard(loadWorkspace))
         <template v-for="group in groups" :key="group.label">
           <div class="group-label">{{ group.label }}</div>
           <button
-            v-for="c in group.items" :key="c.id" :disabled="chat.sending" :title="c.title"
+            v-for="c in group.items" :key="c.id" :title="chat.live[c.id]?.title ?? c.title"
             :class="{ on: chat.current?.id === c.id }" @click="router.push({ name: 'chat', params: { id: c.id } })"
           >
-            <span>{{ c.title }}</span><i v-if="c.status === 'waiting'" title="等待你的回答"></i>
+            <span>{{ chat.live[c.id]?.title ?? c.title }}</span>
+            <small v-if="chat.queued.includes(c.id)" class="state">排队中</small>
+            <el-icon v-else-if="chat.live[c.id]" class="state is-loading" title="正在生成"><Loading /></el-icon>
+            <i v-else-if="chat.unseen.includes(c.id)" class="dot unseen" title="有新回答"></i>
+            <i v-else-if="c.status === 'waiting'" class="dot" title="等待你的回答"></i>
           </button>
         </template>
       </div>
@@ -137,7 +140,9 @@ nav .el-icon { font-size: 18px; }
 .history button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history button:hover:not(:disabled) { background: var(--hover-fill); }
 .history button.on { background: var(--selected-fill); color: var(--text); }
-.history i { flex-shrink: 0; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--warn); }
+.history .dot { flex-shrink: 0; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--warn); }
+.history .dot.unseen { background: var(--primary); }
+.history .state { flex-shrink: 0; margin-left: auto; font-size: var(--fs-xs); color: var(--text-3); }
 
 .user-bar { display: flex; align-items: center; gap: 10px; padding: 14px 8px; border-top: 1px solid var(--border); }
 .avatar { flex-shrink: 0; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-size: var(--fs-s); font-weight: 600; }

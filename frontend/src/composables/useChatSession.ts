@@ -88,10 +88,11 @@ export function useChatSession() {
     const images = answering || text ? [] : [...chat.draftImages]
     if (answering ? !chat.readyAnswers : !prompt && !images.length) return
     const signal = sessionSignal()
-    chat.sending = true
     const previousDraft = chat.draft
     const previousImages = [...chat.draftImages]
     let id = ''
+    let convo: Conversation | undefined
+    let started = false
     let failed = false
     try {
       if (!chat.current) {
@@ -101,17 +102,38 @@ export function useChatSession() {
         // 新建和跳转期间可能已退出（store 已清空）或开始退出，都不能再发起这一轮。
         signal.throwIfAborted()
         if (chat.signingOut) return
+        // 生成中可以切走，新会话要先出现在侧边栏里才能切回来。
+        void chat.list().catch(showError)
       }
-      const convo = chat.current
+      convo = chat.current
       id = convo.id
       const answers = answering ? { ...chat.answers } : {}
       const userText = answering ? convo.pending.map(q => `${q.question}：${answers[q.id]}`).join('\n') : prompt
+      const previousStatus = convo.status
       convo.transcript.push(images.length ? { role: 'user', text: userText, images } : { role: 'user', text: userText })
       convo.transcript.push({ role: 'assistant', text: '', tools: [], sources: [] })
       const message = convo.transcript[convo.transcript.length - 1] as Required<Message>
       convo.status = 'running'; convo.error = ''; chat.draft = ''
+      // 后端在本轮答完时才按第一句定标题；生成中可以切走，先在本地按同样规则显示，便于在侧边栏找到。
+      if (convo.title === '新对话' && !answering) {
+        convo.title = prompt.slice(0, 30) || '图片提问'
+      }
       if (images.length) chat.draftImages = []
+      chat.live[id] = convo
       await scrollDown()
+      if (!await chat.waitTurn(id)) {
+        // 排队期间取消：撤回这一轮，问题放回输入框。
+        convo.transcript.splice(-2)
+        convo.status = previousStatus
+        delete chat.live[id]
+        if (chat.current?.id === id && !answering) {
+          chat.draft = previousDraft || prompt
+          if (images.length) chat.draftImages = previousImages
+        }
+        return
+      }
+      started = true
+      signal.throwIfAborted()
       await streamTurn(id, { prompt: answering ? '' : prompt, answers, images }, event => {
         if (event.type === 'delta') message.text += event.text
         // 模型开始调用工具：已显示的正文其实是过程说明，移到过程区。
@@ -135,23 +157,28 @@ export function useChatSession() {
         }
         if (event.type === 'error') {
           failed = true
-          if (!chat.signingOut) ElMessage.warning(event.message)
+          // 在后台生成的对话出错时，提示里带上对话标题。
+          if (!chat.signingOut) ElMessage.warning(chat.current?.id === id ? event.message : `“${convo!.title}”：${event.message}`)
         }
         if (chat.current?.id === id) follow()
       })
     } catch (error) { failed = true; showError(error) }
     finally {
+      if (started) chat.release(id)
       // 会话已结束时 store 已清空，本轮的草稿和状态不能再写回，否则会进入下一个账号的界面。
-      if (!signal.aborted) {
-        chat.sending = false
-        if (failed && !answering) {
+      if (started && !signal.aborted) {
+        const here = chat.current?.id === id
+        // 草稿和追问回答只属于当前打开的会话；已切到别的会话时不动那边的输入。
+        if (here && failed && !answering) {
           chat.draft = previousDraft || prompt
           if (images.length) chat.draftImages = previousImages
         }
-        if (!failed) chat.answers = {}
+        if (here && !failed) chat.answers = {}
+        if (!here) chat.unseen.push(id)
         try {
-          // 只在仍停留在本会话时用后端状态替换。
-          if (id && chat.current?.id === id) {
+          delete chat.live[id]
+          // 只在仍停留在本会话时用后端状态替换；不在时下次打开会重新读取。
+          if (chat.current?.id === id) {
             const current = await api<Conversation>(`/conversations/${id}`)
             if (chat.current?.id === id) chat.current = current
           }

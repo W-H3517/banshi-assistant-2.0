@@ -15,7 +15,10 @@ export async function loadWorkspace() {
 export function clearSession() {
   cancelSessionRequests()
   useAuthStore().user = null
-  useChatStore().$reset()
+  // 排队中的几轮在等开始信号，先取消，免得一直挂着。
+  const chat = useChatStore()
+  for (const id of [...chat.queued]) chat.cancelQueued(id)
+  chat.$reset()
   useLibraryStore().$reset()
   useExperienceStore().$reset()
 }
