@@ -194,7 +194,8 @@ class ChatService:
             queue.put_nowait({"type": "error", "message": "已停止生成"})
         except Exception as exc:  # noqa: BLE001 -- SSE 边界不回显敏感异常正文。
             logger.error("conversation=%s failed type=%s", conversation.id, type(exc).__name__)
-            message = f"生成失败（{type(exc).__name__}），已保存的历史保持不变。"
+            # 员工看不懂异常类名；类名只记日志，界面告诉员工能做什么。
+            message = "这次没能生成可靠的回答，问题已放回输入框，请重新发送或换个问法。"
             await self.fail(conversation, message, "failed")
             queue.put_nowait({"type": "error", "message": message})
         finally:

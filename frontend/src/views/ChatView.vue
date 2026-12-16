@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, ArrowRight, ChatDotRound, Close, CopyDocument, List, Picture, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -44,6 +44,15 @@ function fitComposer() {
 }
 watch(() => chat.draft, fitComposer, { flush: 'post' })
 onMounted(fitComposer)
+
+// 模型思考时界面没有别的变化，显示已等的秒数，免得以为卡住了。只计本页发起的一轮（刷新后接着看的没有开始时间）。
+const now = ref(Date.now())
+const clock = window.setInterval(() => { now.value = Date.now() }, 1000)
+onUnmounted(() => window.clearInterval(clock))
+const waited = computed(() => {
+  const start = chat.current && chat.startedAt[chat.current.id]
+  return start ? `${Math.max(0, Math.floor((now.value - start) / 1000))} 秒` : ''
+})
 
 /** 输入框能否编辑：生成中、等待回答追问或模型未配置时不能。 */
 const composerLocked = () => chat.busy || Boolean(chat.current?.pending.length) || !auth.modelReady
@@ -262,7 +271,7 @@ const sourceTitle = (source: Source) =>
                   :available-document-ids="library.availableIds" :available-experience-ids="experiences.availableIds"
                   @document="(id, page) => openDocument(message, id, page)" @experience="openExperience"
                 />
-                <p v-else-if="chat.busy && index === chat.messages.length - 1" class="thinking">{{ chat.waitingInQueue ? '排队中…' : '正在思考…' }}</p>
+                <p v-else-if="chat.busy && index === chat.messages.length - 1" class="thinking">{{ chat.waitingInQueue ? '排队中…' : (waited ? `正在思考… ${waited}` : '正在思考…') }}</p>
                 <template v-if="chat.current">
                   <ExperienceDraftCard
                     v-for="(draft, n) in parsed(message, index).drafts" :key="`${chat.current.id}:${index}:${n}`"
@@ -323,7 +332,7 @@ const sourceTitle = (source: Source) =>
             <el-button size="small" @click="guard(() => chat.stop())">取消排队</el-button>
           </template>
           <template v-else>
-            <span>正在处理你的问题…</span><el-button size="small" @click="guard(() => chat.stop())">停止生成</el-button>
+            <span>正在处理你的问题…<template v-if="waited">已用 {{ waited }}</template></span><el-button size="small" @click="guard(() => chat.stop())">停止生成</el-button>
           </template>
         </div>
         <div v-else-if="chat.current && statusLabel[chat.current.status]" class="status">
