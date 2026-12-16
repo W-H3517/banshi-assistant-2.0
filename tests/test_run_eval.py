@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from itertools import pairwise
 
 import httpx2
 from fastapi.testclient import TestClient
@@ -108,26 +109,90 @@ def test_end_to_end_asks_follows_up_judges_and_reports(tmp_path, monkeypatch):
     settings = Settings(data_dir=tmp_path, api_key="test-key", opening_search=True)
     with TestClient(create_app(settings, agent_factory=factory)) as client:
         ensure_user(client, "alice")
-        argv = [str(tmp_path / "cases.xlsx"), "--user", "alice", "--base-url", "http://testserver", "--run", "t1"]
+        argv = [str(tmp_path / "cases.xlsx"), "--user", "alice", "--base-url", "http://testserver", "--run", "t1",
+                "--rounds", "2"]
         assert asyncio.run(run_eval.main(argv, transport=Bridge(client))) == 0
         run_dir = tmp_path / "runs/t1"
-        original = json.loads((run_dir / "answers/C01-原问法.json").read_text(encoding="utf-8"))
+        original = json.loads((run_dir / "answers/C01-原问法-第1轮.json").read_text(encoding="utf-8"))
         assert original["追问"] == [{"问题": ["是外地培训吗？"], "代答": "外地"}]
         assert original["回答"].startswith("请准备培训通知和发票")
         assert original["会话链接"] == f"http://testserver/#/chat/{original['会话']}"
         assert client.get(f"/api/conversations/{original['会话']}").json()["status"] == "idle"
         # 裁判看到的回答去掉了链接地址，也看到了代答经过。
-        assert "/api/documents" not in prompts[0] and "测评代答：外地" in prompts[0]
+        asked = next(prompt for prompt in prompts if prompt.startswith("员工问题：培训报销？"))
+        assert "/api/documents" not in asked and "测评代答：外地" in asked
 
         # 同名重跑：回答和判分都用缓存，不再请求模型。
         before = dict(calls)
         asyncio.run(run_eval.main(argv, transport=Bridge(client)))
-        assert calls == before and len(prompts) == 2
+        assert calls == before and len(prompts) == 4
 
     book = load_workbook(run_dir / "测评报告-t1.xlsx")
-    assert book.sheetnames == ["汇总", "明细", "问法对比"]
+    assert book.sheetnames == ["汇总", "明细", "稳定性与问法对比"]
     detail = list(book["明细"].iter_rows(values_only=True))
     columns = detail[0]
-    assert [row[columns.index("等级")] for row in detail[1:]] == ["好", "好"]
+    assert [(row[columns.index("问法类型")], row[columns.index("轮次")], row[columns.index("等级")])
+            for row in detail[1:]] == [("原问法", 1, "好"), ("原问法", 2, "好"), ("补全问法", 1, "好"), ("补全问法", 2, "好")]
+    stable = list(book["稳定性与问法对比"].iter_rows(values_only=True))
+    assert [row[stable[0].index("各轮等级")] for row in stable[1:]] == ["好/好", "好/好"]
     assert detail[1][columns.index("会话链接")] == "打开对话"
     assert book["明细"].cell(2, columns.index("会话链接") + 1).hyperlink.target == original["会话链接"]
+
+
+def test_in_parallel_caps_workers():
+    state = {"now": 0, "peak": 0, "done": 0}
+
+    async def job():
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await asyncio.sleep(0.01)
+        state["now"] -= 1
+        state["done"] += 1
+
+    asyncio.run(run_eval.in_parallel([job() for _ in range(7)], 3))
+    assert (state["peak"], state["done"]) == (3, 7)
+
+
+def test_title_match_citation_check_and_policy_difference():
+    assert run_eval.same_title(
+        run_eval.normalize_title("关于进一步规范院中层领导及工作人员参与外部科研学术工作的通知"),
+        "发文-关于进一步规范院中层领导人员及各部门工作人员参与外部科研学术工作的通知")
+    assert not run_eval.same_title(run_eval.normalize_title("差旅费管理办法"), "会议费管理办法（修订）")
+    record = {"回答": "见[甲](/api/documents/aa11#page=1)和[乙](/api/documents/bb22#page=3)", "错误": "",
+              "工具": [], "追问": [], "来源": [{"id": "aa11", "kind": "document", "title": "甲", "page": 1}]}
+    assert run_eval.suspicious_citations(record) == ["bb22"]
+    run = {"计分要点": ["★会前一周周三", "特殊情况周五上午"]}
+    verdict = {"结果": {"要点": [{"序号": 1, "判定": "与制度不同"}, {"序号": 2, "判定": "未覆盖"}]}}
+    row = run_eval.score(run, record, verdict)
+    assert (row["等级"], row["与制度不同条数"], row["说错条数"], row["可疑引用"]) == ("与制度不同", 1, 0, 1)
+
+
+def test_summary_order_and_question_tags_count_original_wording_only():
+    def row(kind, tag, points):
+        return {"问法类型": kind, "轮次": 1, "来源": "常见问题", "问题标注": tag, "答案标注": "完整", "要点得分": points,
+                "重点覆盖": None, "说错条数": 0, "与制度不同条数": 0, "可疑引用": 0, "有引用": True,
+                "检索到依据": None, "引用了依据": None, "行为合适": True, "用时": 10, "等级": "一般"}
+    stats = run_eval.summarize([row("原问法", "表述宽泛", 0.2), row("补全问法", "表述宽泛", 1.0),
+                                row("原问法", "清晰", 0.8)])
+    assert [item["分组"] for item in stats] == ["全部", "轮次", "问法类型", "问法类型", "来源", "问题标注", "问题标注", "答案标注"]
+    vague = next(item for item in stats if item["取值"] == "表述宽泛")
+    assert (vague["问法数"], vague["平均要点得分"]) == (1, 0.2)
+
+
+def test_multiline_variants_and_shuffled_rounds(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "测评集"
+    sheet.append(["编号", "问题", "补全问法"])
+    for number in range(1, 6):
+        sheet.append([f"C0{number}", f"问题{number}", f"补全{number}a\n补全{number}b" if number % 2 else ""])
+    book.save(tmp_path / "cases.xlsx")
+    runs = run_eval.load_cases(tmp_path / "cases.xlsx")
+    assert [run["问法类型"] for run in runs if run["编号"] == "C01"] == ["原问法", "补全问法", "补全问法2"]
+    plan = run_eval.schedule(runs, 4, "seed")
+    assert len(plan) == 4 and all(sorted(map(run_eval.run_key, order)) == sorted(
+        run_eval.run_key({**run, "轮次": number}) for run in runs) for number, order in enumerate(plan, 1))
+    flat = [run for order in plan for run in order]
+    assert all(a["编号"] != b["编号"] for a, b in pairwise(flat))
+    assert [run["提问"] for run in plan[0]] != [run["提问"] for run in plan[1]]
+    assert run_eval.schedule(runs, 4, "seed") == plan
