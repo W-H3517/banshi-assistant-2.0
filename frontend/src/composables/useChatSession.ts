@@ -135,6 +135,7 @@ export function useChatSession() {
         return
       }
       started = true
+      chat.startedAt[id] = Date.now()
       signal.throwIfAborted()
       await streamTurn(id, { prompt: answering ? '' : prompt, answers, images }, event => {
         if (event.type === 'delta') message.text += event.text
@@ -166,7 +167,7 @@ export function useChatSession() {
       })
     } catch (error) { failed = true; showError(error) }
     finally {
-      if (started) chat.release(id)
+      if (started) { chat.release(id); delete chat.startedAt[id] }
       // 会话已结束时 store 已清空，本轮的草稿和状态不能再写回，否则会进入下一个账号的界面。
       if (started && !signal.aborted) {
         const here = chat.current?.id === id

@@ -27,6 +27,8 @@ export const useChatStore = defineStore('chat', {
     draftImages: [] as string[],
     /** 对助手追问的回答，按问题 ID 存放（只属于当前会话，切换会话时清空）。 */
     answers: {} as Record<string, string>,
+    /** 本页发起、已开始生成（排完队）的一轮的开始时间（毫秒），按会话 ID；用来显示已等了多少秒。 */
+    startedAt: {} as Record<string, number>,
   }),
   getters: {
     messages: (state): Message[] => state.current?.transcript || [],
