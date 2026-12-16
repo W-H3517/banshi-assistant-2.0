@@ -3,13 +3,16 @@ import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, ArrowRight, ChatDotRound, Close, CopyDocument, List, Picture, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { isAbortError, type Message, type Source, type Tool } from '../api'
+import { api, isAbortError, type Message, type Source, type Tool } from '../api'
 import type { Rating } from '../answerFeedback'
 import { compressImage, imageSrc, MAX_SOURCE_BYTES } from '../chatImages'
 import AnswerRating from '../components/AnswerRating.vue'
 import EvidencePanel, { type Evidence } from '../components/EvidencePanel.vue'
+import ExperienceDraftCard from '../components/ExperienceDraftCard.vue'
 import Markdown from '../components/Markdown.vue'
 import { sourceKey, useChatSession } from '../composables/useChatSession'
+import type { OwnExperience } from '../experience'
+import { parseExperienceDrafts } from '../experienceDraft'
 import { guard, showError } from '../feedback'
 import { useAuthStore } from '../stores/auth'
 import { MAX_PARALLEL, useChatStore } from '../stores/chat'
@@ -151,6 +154,22 @@ function setRating(index: number, value: Rating | undefined) {
   if (value) feedback[index] = value
   else delete feedback[index]
 }
+/** 回答里的经验草稿：生成完才换成卡片；生成中照原文显示。 */
+const parsed = (message: Message, index: number) =>
+  finished(message, index) ? parseExperienceDrafts(message.text) : { body: message.text, drafts: [] }
+/** 本对话里已从经验卡片保存过的经验，键为“回答位置:卡片序号”。 */
+const savedDrafts = ref<Record<string, OwnExperience>>({})
+const draftKey = (index: number, ordinal: number) => `${index}:${ordinal}`
+watch(() => chat.current?.id, async id => {
+  savedDrafts.value = {}
+  if (!id) return
+  try {
+    const rows = await api<OwnExperience[]>(`/experiences/mine?conversation_id=${encodeURIComponent(id)}`)
+    if (chat.current?.id !== id) return
+    savedDrafts.value = Object.fromEntries(rows.filter(row => row.source)
+      .map(row => [draftKey(row.source!.message_index, row.source!.ordinal), row]))
+  } catch { /* 取不到时卡片按未保存显示，重复提交会被后端拦下 */ }
+}, { immediate: true })
 async function copyAnswer(text: string) {
   await guard(async () => {
     await navigator.clipboard.writeText(text)
@@ -239,11 +258,19 @@ const sourceTitle = (source: Source) =>
                 </details>
                 <p v-if="liveNote(message, index)" class="live-note">{{ liveNote(message, index) }}</p>
                 <Markdown
-                  v-if="message.text" :text="message.text"
+                  v-if="message.text" :text="parsed(message, index).body"
                   :available-document-ids="library.availableIds" :available-experience-ids="experiences.availableIds"
                   @document="(id, page) => openDocument(message, id, page)" @experience="openExperience"
                 />
                 <p v-else-if="chat.busy && index === chat.messages.length - 1" class="thinking">{{ chat.waitingInQueue ? '排队中…' : '正在思考…' }}</p>
+                <template v-if="chat.current">
+                  <ExperienceDraftCard
+                    v-for="(draft, n) in parsed(message, index).drafts" :key="`${chat.current.id}:${index}:${n}`"
+                    :draft="draft" :conversation-id="chat.current.id" :message-index="index" :ordinal="n"
+                    :saved="savedDrafts[draftKey(index, n)]" :tag-options="experiences.tags"
+                    @saved="row => savedDrafts[draftKey(index, n)] = row"
+                  />
+                </template>
                 <details v-if="message.sources?.length" class="sources">
                   <summary>查阅资料 {{ message.sources.length }} 条<el-icon class="chevron"><ArrowDown /></el-icon></summary>
                   <div class="source-list">
