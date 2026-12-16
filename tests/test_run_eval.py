@@ -13,6 +13,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 
+from backend import agent as agent_module
 from backend.agent import create_agent
 from backend.app import create_app
 from backend.config import Settings
@@ -104,6 +105,8 @@ def test_end_to_end_asks_follows_up_judges_and_reports(tmp_path, monkeypatch):
             "标准答案之外": "", "疑似错误": "", "总评": "好"}, ensure_ascii=False))])
 
     monkeypatch.setattr(run_eval, "RUNS_DIR", tmp_path / "runs")
+    # 测试库里没有文件：把回答链接的文件 x 当作已检索到，免得被引用校验退回。
+    monkeypatch.setattr(agent_module, "known_documents", lambda messages: {"x"})
     monkeypatch.setattr(run_eval, "create_judge", lambda settings, effort: Agent(FunctionModel(judge_model)))
     monkeypatch.setenv("EVAL_PASSWORD", TEST_PASSWORD)
     settings = Settings(data_dir=tmp_path, api_key="test-key", opening_search=True)
