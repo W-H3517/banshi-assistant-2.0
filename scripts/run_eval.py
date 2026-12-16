@@ -2,14 +2,17 @@
 
 用法（项目根目录，本机运行；测评集、回答和报告都只留在本机 data/eval/，已被 Git 忽略）：
     uv run --locked python scripts/run_eval.py <测评集.xlsx> --user 测评账号 [--base-url http://127.0.0.1:8000]
-        [--run 名称] [--only C01,F13] [--workers 3] [--no-judge] [--rejudge] [--judge-effort low]
+        [--run 名称] [--only C01,F13] [--rounds 4] [--workers 3] [--no-judge] [--rejudge] [--judge-effort low]
 
 先照常启动办事助手（它连的模型和知识库就是被测对象），再运行本脚本。脚本像普通员工一样登录、新建会话、提问，
 每个问法留成测评账号下的一条正常会话，报告里附会话链接：用测评账号登录后点开即可看原始对话。
 测评账号建议单独建一个普通员工账号（scripts/set_password.py eval --name 测评账号），并先在网页上登录改掉初始密码。
 密码从环境变量 EVAL_PASSWORD 读，没设就运行时输入。
 
-测评集格式见“测评集”页表头：问题（原问法）必填；补全问法填了就两种问法都问；计分要点一行一条，★ 开头为重点；
+默认跑 4 轮：先把全部问法完整跑一轮，再跑下一轮；每轮单独打乱题序，同一题的原问法和补全问法不挨着。
+报告的“稳定性与问法对比”页按问法列出各轮等级和得分。
+
+测评集格式见“测评集”页表头：问题（原问法）必填；补全问法可写多行，每行一个，都会问；计分要点一行一条，★ 开头为重点；
 待确认要点不计分，只请裁判记下助手怎么说；助手反问时用“追问时的回答”作答（不填用默认话术），最多答 2 次；
 “是否测评”填“否”的跳过。
 
@@ -25,6 +28,7 @@ import getpass
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -59,7 +63,7 @@ def cell_text(value):
 
 
 def load_cases(path):
-    """读“测评集”页：按表头名取列，每题展开成 1 个（原问法）或 2 个（再加补全问法）问法。"""
+    """读“测评集”页：按表头名取列，每题展开成原问法加补全问法（一格可写多行，每行一个）。"""
     sheet = load_workbook(path, read_only=True)["测评集"]
     rows = sheet.iter_rows(values_only=True)
     header = [cell_text(name) for name in next(rows)]
@@ -71,13 +75,38 @@ def load_cases(path):
         for name in ("计分要点", "待确认要点"):
             case[name] = [line.strip() for line in case.get(name, "").splitlines() if line.strip()]
         runs.append({**case, "问法类型": "原问法", "提问": case["问题"]})
-        if case.get("补全问法"):
-            runs.append({**case, "问法类型": "补全问法", "提问": case["补全问法"]})
+        extra = [line.strip() for line in case.get("补全问法", "").splitlines() if line.strip()]
+        for index, question in enumerate(extra, 1):
+            runs.append({**case, "问法类型": "补全问法" + (str(index) if index > 1 else ""), "提问": question})
     return runs
 
 
 def run_key(run):
-    return f"{run['编号']}-{run['问法类型']}"
+    return f"{run['编号']}-{run['问法类型']}-第{run['轮次']}轮"
+
+
+def shuffle_round(runs, rng, previous=None):
+    """一轮的提问顺序：随机打乱，同一题的原问法和补全问法不挨着（previous 是上一轮最后一题的编号）。"""
+    pending, order = list(runs), []
+    rng.shuffle(pending)
+    while pending:
+        last = order[-1]["编号"] if order else previous
+        allowed = [run for run in pending if run["编号"] != last]
+        # 剩下的全是同一题时没法错开，只能挨着；题目多时几乎不会发生。
+        choice = rng.choice(allowed or pending)
+        pending.remove(choice)
+        order.append(choice)
+    return order
+
+
+def schedule(runs, rounds, seed):
+    """多轮测评：每轮把全部问法跑一遍，每轮单独打乱顺序。"""
+    plan, previous = [], None
+    for number in range(1, rounds + 1):
+        order = shuffle_round(runs, random.Random(f"{seed}-{number}"), previous)
+        plan.append([{**run, "轮次": number} for run in order])
+        previous = order[-1]["编号"] if order else None
+    return plan
 
 
 # ---------- 提问 ----------
@@ -296,16 +325,16 @@ def ratio(values):
 
 
 def summarize(rows):
-    """按分组统计：全部、问法类型、来源、问题标注、答案标注，按这个顺序列出。
+    """按分组统计：全部、轮次、问法类型、来源、问题标注、答案标注，按这个顺序列出；每个问法的每一轮各算一次。
 
     问题标注只统计原问法：补全问法已经把问题问清楚了，混进去会抬高“问得含糊”那几组的分数，两种问法的对比看“问法对比”页。"""
     groups = defaultdict(list)
     for row in rows:
         groups[("全部", "全部")].append(row)
-        for field in ("问法类型", "来源", "问题标注", "答案标注"):
+        for field in ("轮次", "问法类型", "来源", "问题标注", "答案标注"):
             if field != "问题标注" or row["问法类型"] == "原问法":
-                groups[(field, row.get(field) or "（空）")].append(row)
-    fields = ["全部", "问法类型", "来源", "问题标注", "答案标注"]
+                groups[(field, str(row.get(field) or "（空）"))].append(row)
+    fields = ["全部", "轮次", "问法类型", "来源", "问题标注", "答案标注"]
     result = []
     for (field, value), items in sorted(groups.items(), key=lambda pair: (fields.index(pair[0][0]), -len(pair[1]))):
         levels = defaultdict(int)
@@ -330,7 +359,7 @@ def summarize(rows):
 
 # ---------- 报告 ----------
 
-DETAIL_COLUMNS = ["编号", "问法类型", "来源", "提问", "问题标注", "答案标注", "期望行为", "等级", "要点得分", "重点覆盖",
+DETAIL_COLUMNS = ["编号", "问法类型", "轮次", "来源", "提问", "问题标注", "答案标注", "期望行为", "等级", "要点得分", "重点覆盖",
                   "说错条数", "与制度不同条数", "要点判定", "待确认要点", "行为", "行为合适", "标准答案之外", "疑似错误", "总评", "回答",
                   "有引用", "可疑引用", "检索到依据", "引用了依据", "引用的制度", "工具调用", "反问次数", "反问", "用时", "首字用时",
                   "会话链接", "错误"]
@@ -354,7 +383,8 @@ def detail_row(run, record, verdict, metrics):
                         zip(run["待确认要点"], result.get("待确认要点", []) + [{}] * len(run["待确认要点"])))
     titles = list(dict.fromkeys(source["title"] for source in record["来源"] if source["kind"] == "document"))
     return {
-        **{name: run.get(name, "") for name in ("编号", "问法类型", "来源", "提问", "问题标注", "答案标注", "期望行为")},
+        **{name: run.get(name, "") for name in ("编号", "问法类型", "轮次", "来源", "提问", "问题标注", "答案标注",
+                                                "期望行为")},
         **metrics, "要点判定": marks, "待确认要点": pending, "行为": result.get("行为", ""),
         "行为合适": {"是": True, "否": False}.get(result.get("行为合适")),
         "标准答案之外": result.get("标准答案之外", ""), "疑似错误": result.get("疑似错误", ""),
@@ -393,6 +423,29 @@ def link_cells(sheet, columns, name, label="打开对话"):
             cell.hyperlink, cell.value, cell.style = cell.value, label, "Hyperlink"
 
 
+def stability_rows(rows):
+    """每个问法一行：各轮等级和得分，看同一问题多跑几次结果稳不稳；同一题的几种问法排在一起，便于对比。"""
+    variants = defaultdict(list)
+    for row in rows:
+        variants[(row["编号"], row["问法类型"])].append(row)
+    rounds = max((row["轮次"] for row in rows), default=0)
+    result = []
+    for (number, kind), items in sorted(variants.items()):
+        items.sort(key=lambda item: item["轮次"])
+        scores = [item["要点得分"] for item in items if item["要点得分"] is not None]
+        grades = [item["等级"] for item in items]
+        by_round = {item["轮次"]: item for item in items}
+        result.append({
+            "编号": number, "问法类型": kind, "提问": items[0]["提问"], "问题标注": items[0]["问题标注"],
+            "答案标注": items[0]["答案标注"], "各轮等级": "/".join(grades),
+            "平均要点得分": average(scores), "最低": min(scores, default=None), "最高": max(scores, default=None),
+            "等级一致": len(set(grades)) == 1, "有说错的轮数": sum(1 for item in items if item["说错条数"]),
+            "有可疑引用的轮数": sum(1 for item in items if item["可疑引用"]),
+            **{f"第{n}轮对话": by_round[n]["会话链接"] if n in by_round else "" for n in range(1, rounds + 1)},
+        })
+    return result
+
+
 def write_report(target, rows, info):
     book = Workbook()
     summary = book.active
@@ -421,20 +474,14 @@ def write_report(target, rows, info):
             detail.cell(row, grade).fill = PatternFill("solid", fgColor=color)
     link_cells(detail, DETAIL_COLUMNS, "会话链接")
 
-    pairs = defaultdict(dict)
-    for row in rows:
-        pairs[row["编号"]][row["问法类型"]] = row
-    compare_rows = [{"编号": number, "原问法": pair["原问法"]["提问"], "补全问法": pair["补全问法"]["提问"],
-                     "问题标注": pair["原问法"]["问题标注"],
-                     **{f"{kind}{name}": pair[kind][name] for kind in ("原问法", "补全问法")
-                        for name in ("等级", "要点得分", "行为", "会话链接")}}
-                    for number, pair in pairs.items() if len(pair) == 2]
-    if compare_rows:
-        compare = book.create_sheet("问法对比")
-        columns = list(compare_rows[0])
-        write_sheet(compare, columns, compare_rows, {"原问法": 30, "补全问法": 30})
-        link_cells(compare, columns, "原问法会话链接")
-        link_cells(compare, columns, "补全问法会话链接")
+    stable = stability_rows(rows)
+    if stable:
+        sheet = book.create_sheet("稳定性与问法对比")
+        columns = list(stable[0])
+        write_sheet(sheet, columns, stable, {"提问": 36, "各轮等级": 22})
+        for name in columns:
+            if name.endswith("轮对话"):
+                link_cells(sheet, columns, name, "打开")
     target.parent.mkdir(parents=True, exist_ok=True)
     book.save(target)
 
@@ -497,9 +544,10 @@ async def collect_verdicts(runs, run_dir, agent, rejudge, workers):
     await in_parallel(jobs, workers)
 
 
-def build_report(runs, run_dir, name, source):
+def build_report(plan, run_dir, name, source):
     rows, first = [], None
-    for run in runs:
+    for run in sorted((run for order in plan for run in order),
+                      key=lambda run: (run["编号"], run["问法类型"], run["轮次"])):
         record = read_json(run_dir / "answers" / f"{run_key(run)}.json")
         if record is None:
             continue
@@ -508,7 +556,8 @@ def build_report(runs, run_dir, name, source):
         rows.append(detail_row(run, record, verdict, score(run, record, verdict)))
     info = {"测评名称": name, "测评集": source.name, "生成时间": datetime.now().isoformat(timespec="seconds"),
             "被测模型": (first or {}).get("模型", ""), "提示词版本": (first or {}).get("提示词版本", ""),
-            "索引版本": (first or {}).get("索引版本", ""), "问法数": len(rows)}
+            "索引版本": (first or {}).get("索引版本", ""), "轮数": len(plan),
+            "问法数": len(plan[0]) if plan else 0, "回答数": len(rows)}
     target = run_dir / f"测评报告-{name}.xlsx"
     write_report(target, rows, info)
     return target, rows
@@ -524,6 +573,8 @@ async def main(argv=None, transport=None):
     parser.add_argument("--only", help="只测这些编号，逗号分隔，如 C01,F13")
     parser.add_argument("--no-judge", action="store_true", help="只提问、不判分")
     parser.add_argument("--rejudge", action="store_true", help="不提问，全部重新判分")
+    parser.add_argument("--rounds", type=int, default=4, help="跑几轮，默认 4：每轮把全部问法跑一遍，每轮打乱顺序")
+    parser.add_argument("--seed", help="打乱顺序用的随机种子，默认用测评名称（同名重跑顺序不变）")
     parser.add_argument("--workers", type=int, default=3, help="同时提问/判分的路数，默认 3")
     parser.add_argument("--judge-effort", help="裁判思考强度（院内 vLLM：off/low/high/xhigh），默认用 .env 的设置")
     args = parser.parse_args(argv)
@@ -534,7 +585,8 @@ async def main(argv=None, transport=None):
         runs = [run for run in runs if run["编号"] in wanted]
     run_dir = RUNS_DIR / args.run
     base_url = args.base_url.rstrip("/")
-    print(f"测评集 {args.cases.name}：{len(runs)} 个问法，结果目录 {run_dir}")
+    plan = schedule(runs, args.rounds, args.seed or args.run)
+    print(f"测评集 {args.cases.name}：{len(runs)} 个问法 × {args.rounds} 轮，结果目录 {run_dir}")
 
     if not args.rejudge:
         password = os.environ.get("EVAL_PASSWORD") or getpass.getpass(f"{args.user} 的密码：")
@@ -542,13 +594,15 @@ async def main(argv=None, transport=None):
                                       verify=str(args.ca) if args.ca else True,
                                       timeout=httpx2.Timeout(600, connect=10)) as client:
             await login(client, args.user, password)
-            await collect_answers(runs, run_dir, client, base_url, args.workers)
+            for number, order in enumerate(plan, 1):
+                print(f"\n第 {number}/{len(plan)} 轮")
+                await collect_answers(order, run_dir, client, base_url, args.workers)
     if not args.no_judge:
-        await collect_verdicts(runs, run_dir, create_judge(Settings.load(), args.judge_effort), args.rejudge,
-                               args.workers)
-    target, rows = build_report(runs, run_dir, args.run, args.cases)
+        await collect_verdicts([run for order in plan for run in order], run_dir,
+                               create_judge(Settings.load(), args.judge_effort), args.rejudge, args.workers)
+    target, rows = build_report(plan, run_dir, args.run, args.cases)
     failed = sum(1 for row in rows if row["等级"] == "失败")
-    print(f"\n报告：{target}\n共 {len(rows)} 个问法" + (f"，{failed} 个失败（同名重跑只补这些）" if failed else ""))
+    print(f"\n报告：{target}\n共 {len(rows)} 个回答" + (f"，{failed} 个失败（同名重跑只补这些）" if failed else ""))
     return 0
 
 
