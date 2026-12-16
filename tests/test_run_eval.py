@@ -168,6 +168,11 @@ def test_title_match_citation_check_and_policy_difference():
     verdict = {"结果": {"要点": [{"序号": 1, "判定": "与制度不同"}, {"序号": 2, "判定": "未覆盖"}]}}
     row = run_eval.score(run, record, verdict)
     assert (row["等级"], row["与制度不同条数"], row["说错条数"], row["可疑引用"]) == ("与制度不同", 1, 0, 1)
+    # 明细里列出检索到的经验，按标签认是哪条，用于录入经验前后对比。
+    record = {**record, "用时": 10, "首字用时": 1, "会话链接": "", "来源": [
+        *record["来源"], {"id": "e1", "kind": "experience", "title": "某同事的经验 · 上会、议题", "page": None}]}
+    detail = run_eval.detail_row({**run, "编号": "F30", "待确认要点": []}, record, verdict, row)
+    assert (detail["引用的制度"], detail["检索到的经验"]) == ("甲", "上会、议题")
 
 
 def test_summary_order_and_question_tags_count_original_wording_only():
