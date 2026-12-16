@@ -124,7 +124,7 @@ watch(() => route.fullPath, () => { if (route.name === 'review' && !loading.valu
               <span v-for="tag in item.tags" :key="tag" class="kind-tag experience">{{ tag }}</span>
               <span v-if="item.conflict" class="kind-tag warn">与制度冲突</span>
             </span>
-            <span class="item-meta">{{ item.author }} · {{ day(item.submitted_at) }}</span>
+            <span class="item-meta">{{ item.author }} · {{ day(item.submitted_at) }}<template v-if="item.from_chat"> · 来自对话</template></span>
             <span class="item-text">{{ item.content }}</span>
           </button>
           <el-empty v-if="!loading && !shown.length" :image-size="72" description="这里暂时没有内容" />
@@ -137,6 +137,7 @@ watch(() => route.fullPath, () => { if (route.name === 'review' && !loading.valu
             <el-tag :type="statusType[current.status]" effect="light">{{ statusText[current.status] }}</el-tag>
             <span>提交人：{{ current.author }}（发布后显示为“某同事”）</span>
             <time>提交于 {{ day(current.submitted_at) }}</time>
+            <span v-if="current.from_chat">在对话里由助手起草后提交</span>
           </header>
           <div class="review-body" :key="current.id">
             <label>提交人原文 <small>始终保留，不会被修改</small></label>

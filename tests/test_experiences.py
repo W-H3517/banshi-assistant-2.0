@@ -135,3 +135,33 @@ def test_reject_delete_draft_and_validation(tmp_path):
                 return (await session.scalar(select(func.count()).select_from(Experience)),
                         await session.scalar(select(func.count()).select_from(ExperienceEvent)))
         assert client.portal.call(counts) == (1, 2)
+
+
+def test_save_from_chat_card(tmp_path):
+    """对话里的经验卡片：记下来源对话，同一张卡片不能重复保存，别人的对话不能挂。"""
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        login(client, "alice")
+        conversation_id = client.post("/api/conversations").json()["id"]
+        source = {"conversation_id": conversation_id, "message_index": 1, "ordinal": 0}
+        body = {"text": "院内意向公开只适用于市场化资金", "tags": ["意向公开"], "submit": True, "source": source}
+        saved = client.post("/api/experiences", json=body)
+        assert saved.status_code == 201 and saved.json()["source"] == source
+        assert saved.json()["status"] == "pending"
+        assert client.post("/api/experiences", json=body).status_code == 409
+        second = client.post("/api/experiences", json={**body, "source": {**source, "ordinal": 1}, "submit": False})
+        assert second.status_code == 201 and second.json()["status"] == "draft"
+        plain = client.post("/api/experiences", json={"text": "手写的", "tags": ["x"]}).json()
+        assert plain["source"] is None
+        listed = client.get(f"/api/experiences/mine?conversation_id={conversation_id}").json()
+        assert sorted(item["source"]["ordinal"] for item in listed) == [0, 1]
+        assert len(client.get("/api/experiences/mine").json()) == 3
+
+        login(client, "bob")
+        assert client.post("/api/experiences", json=body).status_code == 404
+        assert client.post("/api/experiences", json={**body, "source": {
+            **source, "conversation_id": "missing"}}).status_code == 404
+
+        login(client)
+        submitted, = client.get("/api/admin/experiences").json()
+        assert submitted["from_chat"] is True

@@ -10,11 +10,15 @@ export interface OwnExperience {
   id: string; status: ExperienceStatus; tags: string[]; text: string; admin_note: string
   created_at: string; updated_at: string; submitted_at: string | null; published_at: string | null
   content: string | null
+  /** 在对话里由经验卡片保存的：来源对话、回答位置和卡片序号。 */
+  source: { conversation_id: string; message_index: number; ordinal: number } | null
 }
 export interface ExperienceEvent { action: string; note: string; content: string; actor: string; created_at: string }
 /** 管理员看到的完整记录。 */
 export interface ReviewExperience extends Omit<OwnExperience, 'content'> {
   content: string; author: string; conflict: boolean; conflict_note: string; events: ExperienceEvent[]
+  /** 员工在对话里通过经验卡片提交的。 */
+  from_chat: boolean
 }
 
 export const statusText: Record<ExperienceStatus, string> = {

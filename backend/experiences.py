@@ -12,7 +12,7 @@ from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import select
 
 from .auth import current_user, require_staff
-from .db import Experience, ExperienceEvent, User, now
+from .db import Conversation, Experience, ExperienceEvent, User, now
 
 UserDep = Annotated[User, Depends(current_user)]
 ANONYMOUS = "某同事"
@@ -47,10 +47,21 @@ Tags = Annotated[list[str], Field(max_length=8), AfterValidator(clean_tags)]
 Note = Annotated[str, Field(max_length=1000)]
 
 
+class Source(BaseModel):
+    """对话里的经验卡片：哪个对话、第几条回答（transcript 位置）、回答里第几张卡片。"""
+    conversation_id: str
+    message_index: int = Field(ge=0)
+    ordinal: int = Field(ge=0, le=20)
+
+
 class Draft(BaseModel):
     text: Text
     tags: Tags
     submit: bool = False
+
+
+class NewDraft(Draft):
+    source: Source | None = None
 
 
 class Review(BaseModel):
@@ -76,11 +87,15 @@ def own_view(item):
             "admin_note": item.admin_note, "created_at": item.created_at,
             "updated_at": item.updated_at, "submitted_at": item.submitted_at,
             "published_at": item.published_at,
-            "content": item.content if item.status == "published" else None}
+            "content": item.content if item.status == "published" else None,
+            "source": None if item.source_conversation_id is None else {
+                "conversation_id": item.source_conversation_id,
+                "message_index": item.source_message_index, "ordinal": item.source_ordinal}}
 
 
 def admin_view(item, author, events=()):
     return {**own_view(item), "content": item.content, "author": author,
+            "from_chat": item.source_conversation_id is not None,
             "conflict": item.conflict, "conflict_note": item.conflict_note,
             "events": [{"action": e.action, "note": e.note, "content": e.content,
                         "actor": actor, "created_at": e.created_at} for e, actor in events]}
@@ -112,9 +127,21 @@ async def own_draft(session, experience_id, user):
 
 
 @router.post("/experiences", status_code=201)
-async def create(body: Draft, user: UserDep, request: Request):
+async def create(body: NewDraft, user: UserDep, request: Request):
     item = Experience(author_id=user.id, tags=body.tags, original=body.text)
     async with request.app.state.db.sessions() as session:
+        if source := body.source:
+            conversation = await session.get(Conversation, source.conversation_id)
+            if conversation is None or conversation.user_id != user.id:
+                raise HTTPException(404, "会话不存在")
+            if await session.scalar(select(Experience.id).where(
+                    Experience.author_id == user.id,
+                    Experience.source_conversation_id == source.conversation_id,
+                    Experience.source_message_index == source.message_index,
+                    Experience.source_ordinal == source.ordinal)):
+                raise HTTPException(409, "这张经验卡片已经保存过，请到“我的记录”查看")
+            item.source_conversation_id = source.conversation_id
+            item.source_message_index, item.source_ordinal = source.message_index, source.ordinal
         session.add(item)
         await session.flush()
         if body.submit:
@@ -143,10 +170,13 @@ async def remove(experience_id: str, user: UserDep, request: Request):
 
 
 @router.get("/experiences/mine")
-async def mine(user: UserDep, request: Request):
+async def mine(user: UserDep, request: Request, conversation_id: str = ""):
+    """本人的全部经验；带 conversation_id 时只列从该对话经验卡片保存的，聊天页据此显示卡片状态。"""
+    query = select(Experience).where(Experience.author_id == user.id)
+    if conversation_id:
+        query = query.where(Experience.source_conversation_id == conversation_id)
     async with request.app.state.db.sessions() as session:
-        rows = await session.scalars(select(Experience).where(
-            Experience.author_id == user.id).order_by(Experience.updated_at.desc()))
+        rows = await session.scalars(query.order_by(Experience.updated_at.desc()))
         return [own_view(item) for item in rows]
 
 

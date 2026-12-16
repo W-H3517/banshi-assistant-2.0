@@ -282,6 +282,10 @@ class Experience(Base):
     updated_at: Mapped[str] = mapped_column(default=now)
     submitted_at: Mapped[str | None]
     published_at: Mapped[str | None]
+    # 在对话里由经验卡片提交时记下来源：对话、回答在 transcript 中的位置、该回答里第几张卡片。
+    source_conversation_id: Mapped[str | None]
+    source_message_index: Mapped[int | None]
+    source_ordinal: Mapped[int | None]
 
 
 class ExperienceChunk(Base):
@@ -372,6 +376,8 @@ ADDED_COLUMNS = {
                   "reviewed_generation": "VARCHAR"},
     "upload_batches": {"kind": "VARCHAR NOT NULL DEFAULT 'upload'"},
     "conversations": {"archived": "BOOLEAN NOT NULL DEFAULT 0"},
+    "experiences": {"source_conversation_id": "VARCHAR", "source_message_index": "INTEGER",
+                    "source_ordinal": "INTEGER"},
 }
 
 
