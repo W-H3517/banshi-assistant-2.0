@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 from pydantic_ai.messages import ModelMessagesTypeAdapter
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
 from .agent import create_agent
@@ -124,6 +124,10 @@ class BatchBody(BaseModel):
 
 class Digests(BaseModel):
     sha256: list[str] = Field(max_length=MAX_BATCH_FILES)
+
+
+class ArchiveBody(BaseModel):
+    archived: bool
 
 
 class Turn(BaseModel):
@@ -422,7 +426,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
             rows = await session.scalars(select(Conversation).where(
                 Conversation.user_id == user.id,
             ).order_by(Conversation.updated_at.desc()))
-            return [{key: getattr(row, key) for key in ("id", "title", "status", "updated_at")}
+            return [{key: getattr(row, key) for key in ("id", "title", "status", "updated_at", "archived")}
                     for row in rows]
 
     @app.post("/api/conversations", status_code=201)
@@ -459,6 +463,18 @@ def create_app(settings=None, *, agent_factory=create_agent):
         return Response(image.data, media_type=image.media_type, headers={
             "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
         })
+
+    @app.post("/api/conversations/{conversation_id}/archive")
+    async def archive(conversation_id: str, body: ArchiveBody, user: UserDep):
+        """归档或取消归档自己的对话；正在生成的对话要等这一轮结束。"""
+        await owned(app.state.db, conversation_id, user.id)
+        async with app.state.db.sessions.begin() as session:
+            changed = await session.execute(update(Conversation).where(
+                Conversation.id == conversation_id, Conversation.status != "running",
+            ).values(archived=body.archived))
+        if changed.rowcount != 1:
+            raise HTTPException(409, "对话正在生成，等这一轮结束后再归档")
+        return {"ok": True}
 
     @app.post("/api/conversations/{conversation_id}/stop")
     async def stop(conversation_id: str, user: UserDep):

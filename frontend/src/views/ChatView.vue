@@ -12,7 +12,7 @@ import Markdown from '../components/Markdown.vue'
 import { sourceKey, useChatSession } from '../composables/useChatSession'
 import { guard, showError } from '../feedback'
 import { useAuthStore } from '../stores/auth'
-import { useChatStore } from '../stores/chat'
+import { MAX_PARALLEL, useChatStore } from '../stores/chat'
 import { useExperienceStore } from '../stores/experiences'
 import { useLibraryStore } from '../stores/library'
 
@@ -243,7 +243,7 @@ const sourceTitle = (source: Source) =>
                   :available-document-ids="library.availableIds" :available-experience-ids="experiences.availableIds"
                   @document="(id, page) => openDocument(message, id, page)" @experience="openExperience"
                 />
-                <p v-else-if="chat.busy && index === chat.messages.length - 1" class="thinking">正在思考…</p>
+                <p v-else-if="chat.busy && index === chat.messages.length - 1" class="thinking">{{ chat.waitingInQueue ? '排队中…' : '正在思考…' }}</p>
                 <details v-if="message.sources?.length" class="sources">
                   <summary>查阅资料 {{ message.sources.length }} 条<el-icon class="chevron"><ArrowDown /></el-icon></summary>
                   <div class="source-list">
@@ -272,7 +272,7 @@ const sourceTitle = (source: Source) =>
               </div>
             </article>
           </template>
-          <div v-if="chat.current?.pending.length && !chat.sending" class="questions">
+          <div v-if="chat.current?.pending.length && !chat.busy" class="questions">
             <h3>补充一点信息，继续办理</h3>
             <div v-for="question in chat.current.pending" :key="question.id" class="question">
               <label :for="question.id">{{ question.question }}</label>
@@ -291,7 +291,13 @@ const sourceTitle = (source: Source) =>
           <el-icon><ArrowDown /></el-icon>回到最新
         </button>
         <div v-if="chat.busy" class="status">
-          <span>正在处理你的问题…</span><el-button size="small" @click="guard(() => chat.stop())">停止生成</el-button>
+          <template v-if="chat.waitingInQueue">
+            <span>排队中：已有 {{ MAX_PARALLEL }} 个对话在生成，轮到后自动开始</span>
+            <el-button size="small" @click="guard(() => chat.stop())">取消排队</el-button>
+          </template>
+          <template v-else>
+            <span>正在处理你的问题…</span><el-button size="small" @click="guard(() => chat.stop())">停止生成</el-button>
+          </template>
         </div>
         <div v-else-if="chat.current && statusLabel[chat.current.status]" class="status">
           <span>{{ statusLabel[chat.current.status] }}</span>

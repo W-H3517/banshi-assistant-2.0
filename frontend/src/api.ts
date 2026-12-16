@@ -26,6 +26,8 @@ export interface Question { id: string; question: string; options?: string[] | n
 export interface Conversation {
   id: string; title: string; status: string; updated_at: string; transcript: Message[]; pending: Question[]; error: string
   feedback: Record<number, Rating>
+  /** 已归档：侧边栏放进“已归档”分组；在里面继续提问会自动取消归档。 */
+  archived: boolean
 }
 /** folder_id 为所在目录，null 表示根目录。 */
 /** 人工校验状态：none 未校验、done 已校验、stale 校验后重建过索引（待复核）；只有管理员拿得到。
