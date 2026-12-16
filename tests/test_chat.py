@@ -536,3 +536,56 @@ async def test_answer_leaking_retrieval_record_is_regenerated(chat):
     assert kinds.index("note") > kinds.index("delta")
     saved = await current(chat)
     assert saved.transcript[-1]["text"] == "正式回答"
+
+
+async def test_answer_citing_unsearched_document_is_regenerated(chat):
+    doc = "3b49d984-0000-4000-8000-000000000001"
+    made_up = "e755160e-0000-4000-8000-000000000002"
+
+    async def search(queries, document_id, node_id, sent):
+        return {"items": [{"id": doc, "node_id": "n:1", "page": 1, "content": "公告期限五个工作日",
+                           "citation": f"/api/documents/{doc}#page=1"}],
+                "documents": {doc: "采购管理办法"}, "experiences": [], "rule_cards": []}
+
+    chat.db.knowledge = SimpleNamespace(search_bundle=search)
+    requests = []
+
+    def handler(request):
+        messages = json.loads(request.content)["messages"]
+        requests.append(messages)
+        if len(requests) == 1:
+            # 模型不调用工具，凭记忆写出带链接的回答，链接的文件并不存在。
+            return sse({"role": "assistant", "content": f"不少于5天。[某制度，第 1 页](/api/documents/{made_up}#page=1)"})
+        if len(requests) == 2:
+            assert "search_documents" in messages[-1]["content"] and messages[-1]["role"] == "user"
+            return tool("search_documents", {"queries": ["公告期限"]}, "s1")
+        return sse({"role": "assistant", "content": f"五个工作日。[采购管理办法，第 1 页](/api/documents/{doc}#page=1)"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        model = OpenAIChatModel(chat.settings.model, provider=DeepSeekProvider(
+            api_key="test-key", http_client=client))
+        chat.service.agent_factory = lambda settings, user_id, db: create_agent(
+            settings, user_id, db, model=model)
+        stream = await chat.service.start(chat.user, chat.conversation.id, "公告期限多久", {})
+        await wait(drain(stream))
+    assert len(requests) == 3
+    saved = await current(chat)
+    assert saved.transcript[-1]["text"].startswith("五个工作日")
+    assert [source["id"] for source in saved.transcript[-1]["sources"]] == [doc]
+
+
+def test_answer_may_cite_document_from_earlier_turn():
+    from pydantic_ai import ModelRetry
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
+
+    from backend.agent import check_answer
+
+    doc = "3b49d984-0000-4000-8000-000000000001"
+    history = [ModelRequest(parts=[UserPromptPart("第一问")]),
+               ModelRequest(parts=[ToolReturnPart("search_documents", {"documents": {doc: "办法"}}, "s1")]),
+               ModelRequest(parts=[UserPromptPart("那第二种情况呢")])]
+    ctx = SimpleNamespace(messages=history)
+    # 追问时沿用上一轮检索到的文件，不必重新检索。
+    assert check_answer(ctx, f"[办法，第 2 页](/api/documents/{doc}#page=2)")
+    with pytest.raises(ModelRetry):
+        check_answer(ctx, "[办法，第 2 页](/api/documents/e755160e-0000-4000-8000-000000000002#page=2)")

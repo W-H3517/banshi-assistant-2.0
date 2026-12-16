@@ -5,7 +5,13 @@ from uuid import uuid4
 
 from pydantic import BeforeValidator, Field
 from pydantic_ai import Agent, CallDeferred, DeferredToolRequests, ModelRetry, RunContext
-from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 
 from .config import Settings
 from .context import CompactHistory, compact_view
@@ -114,11 +120,32 @@ def prompt_version(settings: Settings):
 LEAKED_RECORD = re.compile(r"【系统压缩|node_id\s*[=:：]")
 
 
-def check_answer(output):
-    """拦截复述检索记录的回答，让模型按需重新检索后再答。"""
-    if isinstance(output, str) and LEAKED_RECORD.search(output):
+# 回答里的制度链接 /api/documents/<文件 id>#page=N；文件 id 是 UUID。
+DOCUMENT_LINK = re.compile(r"/api/documents/([^#)\s]+)")
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def known_documents(messages):
+    """对话里工具返回过（或用户贴过）的文件 id，含早前轮次：回答只能链接到这些文件。"""
+    text = [part.model_response_str() if isinstance(part, ToolReturnPart) else part.content
+            for message in messages for part in message.parts
+            if isinstance(part, ToolReturnPart)
+            or (isinstance(part, UserPromptPart) and isinstance(part.content, str))]
+    return set(UUID.findall("\n".join(text)))
+
+
+def check_answer(ctx: RunContext, output):
+    """拦截复述检索记录、或链接到对话里从没检索到的文件的回答，让模型先检索再答。"""
+    if not isinstance(output, str):
+        return output
+    if LEAKED_RECORD.search(output):
         raise ModelRetry("回答里不能出现检索记录、node_id 等内部字段。需要依据就调用 search_documents "
                          "重新检索，再用 citation 链接直接回答用户。")
+    unknown = set(DOCUMENT_LINK.findall(output)) - known_documents(ctx.messages)
+    if unknown:
+        # 实测：模型没调用任何工具就写出整篇带链接的回答，文件和链接都是编造的。
+        raise ModelRetry("回答引用的文件不在本次对话的检索结果里，不能凭记忆写依据。先调用 search_documents "
+                         "检索，只用检索结果里 citation 字段的链接回答。")
     return output
 
 
