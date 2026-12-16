@@ -361,10 +361,10 @@ def summarize(rows):
 
 DETAIL_COLUMNS = ["编号", "问法类型", "轮次", "来源", "提问", "问题标注", "答案标注", "期望行为", "等级", "要点得分", "重点覆盖",
                   "说错条数", "与制度不同条数", "要点判定", "待确认要点", "行为", "行为合适", "标准答案之外", "疑似错误", "总评", "回答",
-                  "有引用", "可疑引用", "检索到依据", "引用了依据", "引用的制度", "工具调用", "反问次数", "反问", "用时", "首字用时",
+                  "有引用", "可疑引用", "检索到依据", "引用了依据", "引用的制度", "检索到的经验", "工具调用", "反问次数", "反问", "用时", "首字用时",
                   "会话链接", "错误"]
 WIDTHS = {"提问": 30, "要点判定": 50, "待确认要点": 30, "标准答案之外": 30, "疑似错误": 30, "总评": 30, "回答": 60,
-          "引用的制度": 30, "反问": 24, "会话链接": 16, "错误": 20}
+          "引用的制度": 30, "检索到的经验": 24, "反问": 24, "会话链接": 16, "错误": 20}
 NOTE = ("说明：要点得分＝(覆盖×1＋部分×0.5)/要点数；重点覆盖＝★要点完全覆盖的比例；等级：说错任一要点为“有错误”，"
         "其次有要点与制度不同（回答引了制度条文、和标准答案说法不同）为“与制度不同”，"
         "得分≥0.8 且重点全覆盖为“好”，≥0.5 为“一般”，其余为“差”；没有计分要点的题为“只观察”。"
@@ -382,6 +382,9 @@ def detail_row(run, record, verdict, metrics):
     pending = "\n".join(f"{point}：{item.get('回答怎么说', '')}" for point, item in
                         zip(run["待确认要点"], result.get("待确认要点", []) + [{}] * len(run["待确认要点"])))
     titles = list(dict.fromkeys(source["title"] for source in record["来源"] if source["kind"] == "document"))
+    # 经验来源的标题是“某同事的经验 · 标签”，按标签认是哪条经验。
+    experiences = list(dict.fromkeys(source["title"].removeprefix("某同事的经验 · ")
+                                     for source in record["来源"] if source["kind"] == "experience"))
     return {
         **{name: run.get(name, "") for name in ("编号", "问法类型", "轮次", "来源", "提问", "问题标注", "答案标注",
                                                 "期望行为")},
@@ -389,7 +392,7 @@ def detail_row(run, record, verdict, metrics):
         "行为合适": {"是": True, "否": False}.get(result.get("行为合适")),
         "标准答案之外": result.get("标准答案之外", ""), "疑似错误": result.get("疑似错误", ""),
         "总评": result.get("总评", "") or (verdict or {}).get("错误", ""), "回答": record["回答"],
-        "引用的制度": "\n".join(titles),
+        "引用的制度": "\n".join(titles), "检索到的经验": "\n".join(experiences),
         "反问": "\n".join(f"{'；'.join(item['问题'])} → {item['代答']}" for item in record["追问"]),
         "用时": record["用时"], "首字用时": record["首字用时"], "会话链接": record["会话链接"], "错误": record["错误"],
     }
