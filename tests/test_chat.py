@@ -589,3 +589,19 @@ def test_answer_may_cite_document_from_earlier_turn():
     assert check_answer(ctx, f"[办法，第 2 页](/api/documents/{doc}#page=2)")
     with pytest.raises(ModelRetry):
         check_answer(ctx, "[办法，第 2 页](/api/documents/e755160e-0000-4000-8000-000000000002#page=2)")
+
+
+def test_answer_must_cite_experience_from_search_results():
+    from pydantic_ai import ModelRetry
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
+
+    from backend.agent import check_answer
+
+    exp = "aeea0476-5ce6-4c92-aa33-6aa21226215d"
+    result = {"experiences": [{"id": exp, "citation": f"/api/experiences/{exp}/published"}]}
+    ctx = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("所领导差旅档次")]),
+                                    ModelRequest(parts=[ToolReturnPart("search_documents", result, "s1")])])
+    assert check_answer(ctx, f"见[某同事的经验](/api/experiences/{exp}/published)")
+    # 实测：前半段是真实 id、后半段拼了别处的 id，库里没有这条经验。
+    with pytest.raises(ModelRetry):
+        check_answer(ctx, "见[某同事的经验](/api/experiences/aeea0476-5ce6-4c92-aa61-0c3f7d2e8b14/published)")

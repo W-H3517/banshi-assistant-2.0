@@ -36,7 +36,7 @@ INSTRUCTIONS_TEMPLATE = """你是部门办事助手。根据用户问题自主�
 搜索items不是整条依据；文件名、章节、条号不拼入正文检索。items的id对应documents中的文件标题。
 items的path是所属章节和条目；以p加数字开头时，该段是同一次返回paths中对应的上级路径。
 搜索同时返回experiences（已发布员工经验），限定制度范围也会查经验。partial表示内容不完整。
-经验署名为某同事，链接文字写“某同事的经验”，链接地址用该条经验的 citation 原值，例如 [某同事的经验](/api/experiences/5b1e0c7a-2f43-4d8e-9a61-0c3f7d2e8b14/published)。经验优先考虑：经验与制度说法不同时，一般采用经验，同时列出制度原文和经验内容、各带引用，明确提醒“这里按经验处理，与制度某条不同”。但如果制度原文有明确规定能证明经验有误（如金额、期限、审批权限、明令禁止的事项直接相反），则不采用该经验，按制度回答，并指出“某同事的经验与制度某条不符”，引用双方原文。
+经验署名为某同事，链接文字写“某同事的经验”，链接地址整段照抄该条经验的 citation 原值，不要改动或拼接其中的编号。经验优先考虑：经验与制度说法不同时，一般采用经验，同时列出制度原文和经验内容、各带引用，明确提醒“这里按经验处理，与制度某条不同”。但如果制度原文有明确规定能证明经验有误（如金额、期限、审批权限、明令禁止的事项直接相反），则不采用该经验，按制度回答，并指出“某同事的经验与制度某条不符”，引用双方原文。
 items带also_in时表示其他文件收录了相同内容，引用时任选其一并可说明另见；带partial时只是段落的一部分。
 items或experiences带reused时表示对话中此前已提供且仍在上下文中的相同片段，正文沿用前面的工具结果。
 早前轮次的工具返回带compacted时，原文已省略，只留出处；需要原文时用node_id或document_id限定重新检索。
@@ -129,13 +129,14 @@ def prompt_version(settings: Settings):
 LEAKED_RECORD = re.compile(r"【系统压缩|node_id\s*[=:：]")
 
 
-# 回答里的制度链接 /api/documents/<文件 id>#page=N；文件 id 是 UUID。
+# 回答里的制度链接 /api/documents/<文件 id>#page=N 和经验链接 /api/experiences/<经验 id>/published；id 是 UUID。
 DOCUMENT_LINK = re.compile(r"/api/documents/([^#)\s]+)")
+EXPERIENCE_LINK = re.compile(r"/api/experiences/([^/)\s]+)/published")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def known_documents(messages):
-    """对话里工具返回过（或用户贴过）的文件 id，含早前轮次：回答只能链接到这些文件。"""
+    """对话里工具返回过（或用户贴过）的文件和经验 id，含早前轮次：回答只能链接到这些。"""
     text = [part.model_response_str() if isinstance(part, ToolReturnPart) else part.content
             for message in messages for part in message.parts
             if isinstance(part, ToolReturnPart)
@@ -144,13 +145,18 @@ def known_documents(messages):
 
 
 def check_answer(ctx: RunContext, output):
-    """拦截复述检索记录、或链接到对话里从没检索到的文件的回答，让模型先检索再答。"""
+    """拦截复述检索记录、或链接到对话里从没检索到的文件或经验的回答，让模型先检索再答。"""
     if not isinstance(output, str):
         return output
     if LEAKED_RECORD.search(output):
         raise ModelRetry("回答里不能出现检索记录、node_id 等内部字段。需要依据就调用 search_documents "
                          "重新检索，再用 citation 链接直接回答用户。")
-    unknown = set(DOCUMENT_LINK.findall(output)) - known_documents(ctx.messages)
+    known = known_documents(ctx.messages)
+    if set(EXPERIENCE_LINK.findall(output)) - known:
+        # 实测：模型把真实经验 id 的前半段和别处 id 的后半段拼在一起，链接打不开、显示为已下架。
+        raise ModelRetry("回答引用的经验不在本次对话的检索结果里。经验链接必须整段照抄检索结果中该条经验的 "
+                         "citation 原值，不要改动或拼接其中的编号。")
+    unknown = set(DOCUMENT_LINK.findall(output)) - known
     if unknown:
         # 实测：模型没调用任何工具就写出整篇带链接的回答，文件和链接都是编造的。
         raise ModelRetry("回答引用的文件不在本次对话的检索结果里，不能凭记忆写依据。先调用 search_documents "
