@@ -342,9 +342,11 @@ onBeforeUnmount(() => {
       <el-button v-if="staff && mode === 'chunks'" size="small" @click="openTemplate(null)">标为填表模板</el-button>
       <span class="grow"></span>
       <template v-if="result">
-        <span>第</span>
-        <el-input-number v-model="currentPage" :min="1" :max="result.pages.length" :precision="0" :controls="false" size="small" aria-label="PDF 页码" @change="jumpPage" />
-        <span>/ {{ result.pages.length }} 页</span>
+        <span class="page-nav">
+          第
+          <el-input-number v-model="currentPage" :min="1" :max="result.pages.length" :precision="0" :controls="false" size="small" aria-label="PDF 页码" @change="jumpPage" />
+          / {{ result.pages.length }} 页
+        </span>
         <el-button v-if="!stacked" size="small" @click="fitWidth">适应宽度</el-button>
       </template>
     </div>
@@ -443,6 +445,8 @@ onBeforeUnmount(() => {
 .reader { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font-size: var(--fs-s); }
 .tools { flex-shrink: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); color: var(--text-2); }
 .tools .el-input-number { width: 52px; }
+/* 页码一组不拆行：窄屏工具栏换行时“第 1 / 3 页”保持在同一行。 */
+.page-nav { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .grow { flex: 1; }
 .failure { display: flex; gap: 12px; padding: 12px 16px; }
 .body { flex: 1; min-height: 0; display: flex; }

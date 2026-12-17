@@ -347,7 +347,7 @@ const sourceTitle = (source: Source) =>
             <div v-if="compressing" class="draft-image loading">处理中…</div>
           </div>
           <textarea
-            ref="composerInput" v-model="chat.draft" aria-label="输入办事问题" rows="2" maxlength="12000"
+            ref="composerInput" v-model="chat.draft" aria-label="输入办事问题" rows="1" maxlength="12000"
             :disabled="composerLocked()"
             :placeholder="chat.current?.pending.length ? '请先回答上方问题' : auth.imageInput ? '描述你要办的事，可粘贴或添加图片…' : '描述你要办的事，或继续追问…'"
             @keydown="composerKey" @paste="pasteImages"
@@ -472,10 +472,18 @@ const sourceTitle = (source: Source) =>
 .user-images .el-image { width: 96px; height: 96px; border-radius: var(--radius-s); cursor: zoom-in; }
 
 @media (max-width: 700px) {
-  .thread { padding: 20px 16px 8px; }
-  .composer-area { padding: 8px 12px 12px; }
-  .questions { margin-left: 0; }
-  .composer-foot > span { display: none; }
-  .composer-foot { justify-content: flex-end; }
+  .thread { padding: 16px 12px 8px; }
+  /* 手机上去掉回答左侧的“办”字标，正文用满整行宽度。 */
+  .mark { display: none; }
+  .user > div { max-width: 88%; }
+  .composer-area { padding: 6px 10px 10px; }
+  .questions { margin-left: 0; padding: 14px; }
+  /* 手机没有 Shift 键，不显示快捷键说明；输入框空着时只占一行。 */
+  .composer-tools > span { display: none; }
+  .composer { padding: 8px 10px 6px; }
+  .composer textarea { min-height: 28px; }
+  .welcome { padding: 32px 16px 20px; }
+  .welcome h1 { font-size: var(--fs-xl); }
+  .examples { margin-top: 20px; }
 }
 </style>
