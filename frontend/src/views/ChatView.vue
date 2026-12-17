@@ -91,12 +91,29 @@ const toolLabel: Record<string, string> = {
   search_documents: '搜索正文', locate_document_structure: '定位制度', query_table: '查表格', read_document_content: '读取内容', read_page: '看原页', ask_question: '询问用户',
 }
 const scopeLabel: Record<string, string> = { node: '所选段落', article: '整条条款', neighbors: '相邻段落', page: '原页核对' }
-const examples = [
-  '我要去厦门出差，我是普通员工，和张所一起。要怎么申请，有啥限制，我们能买什么规格的机票和住宿。有没有补助？',
-  '外地培训回来，报销需要准备什么材料？',
-  '出差住宿的报销限额是多少？',
-  '购买办公用品需要走哪些流程？',
-]
+/** 新对话页的推荐问题：由高级管理员设置，为空时不显示。 */
+const examples = ref<string[]>([])
+const MAX_EXAMPLES = 8
+const editingExamples = ref(false)
+const examplesDraft = ref('')
+const savingExamples = ref(false)
+onMounted(() => guard(async () => { examples.value = (await api<{ questions: string[] }>('/example-questions')).questions }))
+function editExamples() {
+  examplesDraft.value = examples.value.join('\n')
+  editingExamples.value = true
+}
+async function saveExamples() {
+  const questions = examplesDraft.value.split('\n').map(q => q.trim()).filter(Boolean)
+  if (questions.length > MAX_EXAMPLES) { ElMessage.warning(`最多 ${MAX_EXAMPLES} 条`); return }
+  savingExamples.value = true
+  try {
+    examples.value = (await api<{ questions: string[] }>('/example-questions', {
+      method: 'PUT', body: JSON.stringify({ questions }),
+    })).questions
+    editingExamples.value = false
+    ElMessage.success(questions.length ? '已保存' : '已保存，新对话页不再显示推荐问题')
+  } catch (error) { showError(error) } finally { savingExamples.value = false }
+}
 
 const available = (source: Source) =>
   (source.kind === 'experience' ? experiences.availableIds : library.availableIds).includes(source.id)
@@ -221,11 +238,14 @@ const sourceTitle = (source: Source) =>
           <div class="welcome-icon"><el-icon><ChatDotRound /></el-icon></div>
           <h1>你好，{{ auth.user?.name }}。今天要办什么事？</h1>
           <p>说清要办的事，我会查找制度和同事经验，需要时向你确认细节。</p>
-          <div class="examples">
+          <div v-if="examples.length" class="examples">
             <button v-for="example in examples" :key="example" :disabled="chat.busy || !auth.modelReady" @click="send(example)">
               <span>{{ example }}</span><el-icon><ArrowRight /></el-icon>
             </button>
           </div>
+          <el-button v-if="auth.isSuper" class="edit-examples" link type="primary" @click="editExamples">
+            {{ examples.length ? '编辑推荐问题' : '设置推荐问题' }}
+          </el-button>
         </div>
         <div v-else class="thread">
           <template v-for="(message, index) in chat.messages" :key="index">
@@ -372,6 +392,14 @@ const sourceTitle = (source: Source) =>
       </div>
     </div>
     <EvidencePanel v-if="evidence" :evidence="evidence" @close="evidence = null" />
+    <el-dialog v-model="editingExamples" title="编辑推荐问题" width="560px" append-to-body>
+      <p class="examples-hint">每行一个问题，最多 {{ MAX_EXAMPLES }} 条，所有人的新对话页都会显示。全部清空后不显示推荐问题。</p>
+      <el-input v-model="examplesDraft" type="textarea" :autosize="{ minRows: 6, maxRows: 14 }" placeholder="例如：出差住宿的报销限额是多少？" />
+      <template #footer>
+        <el-button @click="editingExamples = false">取消</el-button>
+        <el-button type="primary" :loading="savingExamples" @click="saveExamples">保存</el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 
@@ -391,6 +419,8 @@ const sourceTitle = (source: Source) =>
 .welcome h1 { margin: 0 0 10px; font-size: 24px; font-weight: 600; }
 .welcome p { margin: 0; color: var(--text-3); line-height: 1.8; }
 .examples { display: grid; gap: 10px; margin-top: 28px; }
+.edit-examples { margin-top: 12px; }
+.examples-hint { margin: 0 0 12px; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.6; }
 .examples button { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); text-align: left; font-size: var(--fs); color: var(--text); transition: border-color .15s, box-shadow .15s; }
 .examples button:hover:not(:disabled) { border-color: var(--primary); box-shadow: var(--shadow); }
 .examples button:disabled { opacity: .55; cursor: not-allowed; }

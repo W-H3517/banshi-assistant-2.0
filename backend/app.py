@@ -41,6 +41,7 @@ from .db import (
     password_hash,
 )
 from .db import now as now_iso
+from .examples import router as examples_router
 from .experiences import router as experience_router
 from .feedback import router as feedback_router
 from .feedback import user_feedback
@@ -487,6 +488,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
     app.include_router(marks_router)
     app.include_router(forms_router)
     app.include_router(users_router)
+    app.include_router(examples_router)
 
     frontend = ROOT / "frontend/dist"
     if frontend.exists():
