@@ -3,15 +3,19 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, sessionSignal } from '../api'
+import EvidencePanel, { type Evidence } from '../components/EvidencePanel.vue'
+import Markdown from '../components/Markdown.vue'
 import TagInput from '../components/TagInput.vue'
 import { guard, showError } from '../feedback'
 import { useExperienceStore } from '../stores/experiences'
-import { actionText, day, statusText, statusType, type ExperienceStatus, type ReviewExperience } from '../experience'
+import { useLibraryStore } from '../stores/library'
+import { actionText, day, statusText, statusType, type ExperienceStatus, type ReviewExperience, type SourceConversation } from '../experience'
 
 type Filter = ExperienceStatus | 'conflict'
 const route = useRoute()
 const router = useRouter()
 const experiences = useExperienceStore()
+const library = useLibraryStore()
 const items = ref<ReviewExperience[]>([])
 const loading = ref(true)
 const working = ref<string | null>(null)
@@ -65,6 +69,34 @@ onBeforeRouteUpdate(async (to, from) => {
     return true
   } catch { return false }
 })
+
+// 原对话：展开时才加载，切换经验后清空；引用可点开原文或经验。
+const conversation = ref<SourceConversation | null>(null)
+const conversationError = ref('')
+const conversationOpen = ref(false)
+const evidence = ref<Evidence | null>(null)
+watch(() => current.value?.id, () => {
+  conversation.value = null; conversationError.value = ''; conversationOpen.value = false; evidence.value = null
+})
+async function toggleConversation(event: Event) {
+  conversationOpen.value = (event.target as HTMLDetailsElement).open
+  const item = current.value
+  if (!conversationOpen.value || !item || conversation.value) return
+  conversationError.value = ''
+  try {
+    const [data] = await Promise.all([
+      api<SourceConversation>(`/admin/experiences/${item.id}/conversation`), library.loadDocuments(),
+    ])
+    if (current.value?.id === item.id) conversation.value = data
+  } catch (error) {
+    if (current.value?.id === item.id) conversationError.value = error instanceof Error ? error.message : '加载失败'
+  }
+}
+function openDocument(id: string, page: number) {
+  const source = conversation.value?.messages.flatMap(message => message.sources)
+    .find(s => s.kind === 'document' && s.id === id && s.page === page)
+  evidence.value = { kind: 'document', id, page, nodes: source?.kind === 'document' ? source.nodes : [] }
+}
 
 async function load() {
   loading.value = true
@@ -140,6 +172,21 @@ watch(() => route.fullPath, () => { if (route.name === 'review' && !loading.valu
             <span v-if="current.from_chat">在对话里由助手起草后提交</span>
           </header>
           <div class="review-body" :key="current.id">
+            <details v-if="current.from_chat" class="source-chat" :open="conversationOpen" @toggle="toggleConversation">
+              <summary>查看原对话<small>提交人起草这条经验时的对话</small></summary>
+              <p v-if="conversationError" class="chat-note">{{ conversationError }}</p>
+              <p v-else-if="!conversation" class="chat-note">加载中…</p>
+              <template v-else>
+                <p class="chat-note">{{ conversation.title }}</p>
+                <div v-for="(message, index) in conversation.messages" :key="index" class="chat-turn" :class="[message.role, { drafted: index === conversation.messages.length - 1 }]">
+                  <b>{{ message.role === 'user' ? '提交人' : index === conversation.messages.length - 1 ? '助手（起草这条经验的回答）' : '助手' }}</b>
+                  <p v-if="message.role === 'user'">{{ message.text }}<small v-if="message.images">（附图 {{ message.images }} 张）</small></p>
+                  <Markdown v-else :text="message.text" :available-document-ids="library.availableIds" :available-experience-ids="experiences.availableIds"
+                    @document="openDocument" @experience="id => evidence = { kind: 'experience', id }" />
+                </div>
+                <p v-if="conversation.later" class="chat-note">之后还有 {{ conversation.later }} 条对话，未显示</p>
+              </template>
+            </details>
             <label>提交人原文 <small>始终保留，不会被修改</small></label>
             <p class="review-original">{{ current.text }}</p>
             <label for="review-content">发布内容 <small>可直接调整；提交人不会收到改动通知</small><em v-if="changed">已调整</em></label>
@@ -166,6 +213,7 @@ watch(() => route.fullPath, () => { if (route.name === 'review' && !loading.valu
         </template>
         <div v-else-if="!loading" class="pane-empty"><el-empty :image-size="88" description="这里暂时没有内容" /></div>
       </section>
+      <EvidencePanel v-if="evidence" :evidence="evidence" @close="evidence = null" />
     </div>
   </section>
 </template>
@@ -188,6 +236,14 @@ watch(() => route.fullPath, () => { if (route.name === 'review' && !loading.valu
 .review-body small, .review-body em { margin-inline-start: 6px; font-size: var(--fs-xs); color: var(--text-2); font-weight: 400; }
 .review-body em { color: var(--exp); font-style: normal; }
 .review-original { margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.source-chat { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.source-chat summary { cursor: pointer; font-weight: 600; }
+.chat-note { margin: 8px 0 0; font-size: var(--fs-xs); color: var(--text-3); }
+.chat-turn { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius-s); }
+.chat-turn b { display: block; margin-bottom: 2px; font-size: var(--fs-xs); color: var(--text-2); }
+.chat-turn > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.chat-turn.user { background: var(--primary-soft); }
+.chat-turn.drafted { border: 1px solid var(--exp-line); }
 .conflict-check { white-space: normal; height: auto; margin: 6px 0; }
 .conflict-check :deep(.el-checkbox__label) { line-height: 1.5; }
 .review-events { margin-top: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }

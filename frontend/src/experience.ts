@@ -1,3 +1,5 @@
+import type { Source } from './api'
+
 export type ExperienceStatus = 'draft' | 'pending' | 'verifying' | 'published' | 'rejected' | 'withdrawn'
 
 /** 全员可见的已发布经验：不含提交人、原文和审核记录。 */
@@ -19,6 +21,12 @@ export interface ReviewExperience extends Omit<OwnExperience, 'content'> {
   content: string; author: string; conflict: boolean; conflict_note: string; events: ExperienceEvent[]
   /** 员工在对话里通过经验卡片提交的。 */
   from_chat: boolean
+}
+
+/** 审核时看的原对话：从开头到起草这条经验的回答为止，later 是之后还聊了几条。 */
+export interface SourceConversation {
+  title: string; later: number
+  messages: { role: 'user' | 'assistant'; text: string; images: number; sources: Source[] }[]
 }
 
 export const statusText: Record<ExperienceStatus, string> = {

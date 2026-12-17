@@ -165,3 +165,43 @@ def test_save_from_chat_card(tmp_path):
         login(client)
         submitted, = client.get("/api/admin/experiences").json()
         assert submitted["from_chat"] is True
+
+
+def test_review_shows_source_conversation(tmp_path):
+    """审核经验时可看原对话：到起草经验的那条回答为止；只有管理员能看，草稿和手写经验没有。"""
+    from backend.db import Conversation
+
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client, "alice")
+        conversation_id = client.post("/api/conversations").json()["id"]
+        transcript = [
+            {"role": "user", "text": "意向公开要不要做？", "images": ["a", "b"]},
+            {"role": "assistant", "text": "需要。", "sources": [{"kind": "document", "id": "d1"}]},
+            {"role": "user", "text": "不对，市场化资金才要"},
+            {"role": "assistant", "text": "经验：院内意向公开只适用于市场化资金\n标签：意向公开"},
+            {"role": "user", "text": "谢谢"},
+            {"role": "assistant", "text": "不客气"},
+        ]
+
+        async def fill():
+            async with client.app.state.db.sessions() as session:
+                (await session.get(Conversation, conversation_id)).transcript = transcript
+                await session.commit()
+        client.portal.call(fill)
+        source = {"conversation_id": conversation_id, "message_index": 3, "ordinal": 0}
+        sent = client.post("/api/experiences", json={
+            "text": "院内意向公开只适用于市场化资金", "tags": ["意向公开"], "submit": True, "source": source}).json()
+        draft = client.post("/api/experiences", json={
+            "text": "草稿", "tags": ["x"], "source": {**source, "ordinal": 1}}).json()
+        plain = client.post("/api/experiences", json={"text": "手写", "tags": ["x"], "submit": True}).json()
+        path = "/api/admin/experiences/{}/conversation"
+        assert client.get(path.format(sent["id"])).status_code == 403
+
+        login(client)
+        shown = client.get(path.format(sent["id"])).json()
+        assert [m["text"] for m in shown["messages"]] == [m["text"] for m in transcript[:4]]
+        assert shown["messages"][0]["images"] == 2 and shown["messages"][1]["sources"] == transcript[1]["sources"]
+        assert shown["later"] == 2
+        assert client.get(path.format(draft["id"])).status_code == 404
+        assert client.get(path.format(plain["id"])).status_code == 404
+        assert client.get(path.format("missing")).status_code == 404

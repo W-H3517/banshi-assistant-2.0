@@ -234,6 +234,27 @@ async def review_list(user: UserDep, request: Request):
     return [admin_view(item, author, events.get(item.id, [])) for item, author in rows]
 
 
+@router.get("/admin/experiences/{experience_id}/conversation")
+async def source_conversation(experience_id: str, user: UserDep, request: Request):
+    """审核用：经验卡片所在的原对话，从开头到起草这条经验的那条回答为止。
+
+    管理员只能经由已提交的经验看到提交人的这段对话，草稿不开放；图片只给张数，不给图片本身。"""
+    require_staff(user, "查看经验的原对话")
+    async with request.app.state.db.sessions() as session:
+        item = await session.get(Experience, experience_id)
+        if item is None or item.status == "draft" or item.source_conversation_id is None:
+            raise HTTPException(404, "这条经验不是从对话里提交的")
+        conversation = await session.get(Conversation, item.source_conversation_id)
+    if conversation is None:
+        raise HTTPException(404, "原对话已不存在")
+    end = item.source_message_index + 1
+    messages = [{"role": message["role"], "text": message.get("text", ""),
+                 "images": len(message.get("images") or []), "sources": message.get("sources", [])}
+                for message in conversation.transcript[:end]]
+    return {"title": conversation.title, "messages": messages,
+            "later": max(0, len(conversation.transcript) - end)}
+
+
 @router.post("/admin/experiences/{experience_id}/review")
 async def review(experience_id: str, body: Review, user: UserDep, request: Request):
     require_staff(user, "审核经验")
