@@ -26,10 +26,14 @@ async def redirect_to_https(scope, receive, send):
 
 
 async def serve_https(host, cert_file, key_file):
-    """同一进程里跑两个服务：443 提供网页，8000 跳转。Ctrl+C 由网页服务接管，它停下后再停跳转服务。"""
+    """同一进程里跑两个服务：443 提供网页，8000 跳转。Ctrl+C 由网页服务接管，它停下后再停跳转服务。
+
+    浏览器的 HTTPS 空闲连接在停服务时要等对方回应 TLS 关闭握手，不回就卡满 30 秒，
+    再按 Ctrl+C 也跳不过；所以最多等 5 秒，到时直接断开剩下的连接。
+    """
     https = uvicorn.Server(uvicorn.Config(
         "backend.app:create_app", factory=True, host=host, port=preflight.HTTPS_PORT,
-        ssl_certfile=str(cert_file), ssl_keyfile=str(key_file),
+        ssl_certfile=str(cert_file), ssl_keyfile=str(key_file), timeout_graceful_shutdown=5,
     ))
     redirect = uvicorn.Server(uvicorn.Config(
         redirect_to_https, host=host, port=preflight.PORT, log_level="warning",
