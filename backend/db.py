@@ -363,6 +363,16 @@ class AnswerFeedback(Base):
     updated_at: Mapped[str] = mapped_column(default=now)
 
 
+class AppSetting(Base):
+    """管理员在网页上改的全局设置，一项一行，值存 JSON。目前只有新对话页的推荐问题（example_questions）。"""
+
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[list] = mapped_column(JSON)
+    updated_at: Mapped[str] = mapped_column(default=now)
+    updated_by: Mapped[str] = mapped_column(default="")
+
+
 # 后来加到已有表的列及其补列定义（旧库启动时自动补上）。
 ADDED_COLUMNS = {
     "users": {
