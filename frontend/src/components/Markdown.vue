@@ -67,4 +67,8 @@ function click(event: MouseEvent) {
 .markdown :deep(a.cite.exp) { background: var(--exp-soft); color: var(--exp); }
 .markdown :deep(a.cite:hover) { box-shadow: 0 0 0 1px currentColor; }
 .markdown :deep(.cite.gone) { background: var(--neutral-tag); color: var(--text-3); text-decoration: line-through; }
+/* 手机上表格单元格内边距收窄，避免“普通员工”这类短词被挤成两行。 */
+@media (max-width: 700px) {
+  .markdown :deep(th), .markdown :deep(td) { padding: 6px 8px; }
+}
 </style>
