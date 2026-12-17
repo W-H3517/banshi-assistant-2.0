@@ -17,6 +17,10 @@ from backend.db import Conversation, Database
 from tests.test_app import db_user, sse, tool
 
 
+async def no_catalog():
+    return ""
+
+
 async def wait(awaitable):
     return await asyncio.wait_for(awaitable, timeout=10)
 
@@ -356,7 +360,7 @@ async def test_search_question_resume_search_remain_reserved(chat):
         await release.wait()
         return {"items": [], "documents": {}, "experiences": [], "rule_cards": []}
 
-    chat.db.knowledge = SimpleNamespace(search_bundle=search)
+    chat.db.knowledge = SimpleNamespace(search_bundle=search, catalog=no_catalog)
 
     def handler(request):
         requests.append(json.loads(request.content))
@@ -405,7 +409,7 @@ async def test_search_fragments_reused_across_turns_while_in_context(chat):
                  for node, content in [(1, "固定片段"), (2, "续段" if queries == ["补查"] else "首段")]]
         return {"items": items, "documents": {"doc": "制度"}, "experiences": [], "rule_cards": []}
 
-    chat.db.knowledge = SimpleNamespace(search_bundle=search)
+    chat.db.knowledge = SimpleNamespace(search_bundle=search, catalog=no_catalog)
     requests = 0
 
     def handler(request):
@@ -469,7 +473,7 @@ async def test_over_budget_history_is_compacted_only_in_requests(chat, monkeypat
                 "documents": {"doc": "制度"}, "experiences": [],
                 "rule_cards": [{"id": "doc", "rules": []}] if fresh else []}
 
-    chat.db.knowledge = SimpleNamespace(search_bundle=search)
+    chat.db.knowledge = SimpleNamespace(search_bundle=search, catalog=no_catalog)
     requests = []
 
     def handler(request):
@@ -510,7 +514,7 @@ async def test_answer_leaking_retrieval_record_is_regenerated(chat):
     async def search(queries, document_id, node_id, sent):
         return {"items": [], "documents": {}, "experiences": [], "rule_cards": []}
 
-    chat.db.knowledge = SimpleNamespace(search_bundle=search)
+    chat.db.knowledge = SimpleNamespace(search_bundle=search, catalog=no_catalog)
     requests = []
 
     def handler(request):
@@ -547,7 +551,7 @@ async def test_answer_citing_unsearched_document_is_regenerated(chat):
                            "citation": f"/api/documents/{doc}#page=1"}],
                 "documents": {doc: "采购管理办法"}, "experiences": [], "rule_cards": []}
 
-    chat.db.knowledge = SimpleNamespace(search_bundle=search)
+    chat.db.knowledge = SimpleNamespace(search_bundle=search, catalog=no_catalog)
     requests = []
 
     def handler(request):

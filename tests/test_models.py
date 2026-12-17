@@ -11,6 +11,10 @@ from backend.config import ROOT, Settings
 from backend.models import VLLM_TIMEOUT, create_model, model_settings, vllm_http_client
 
 
+async def no_catalog():
+    return ""
+
+
 def test_provider_config_keeps_keys_separate_and_existing_conversations(monkeypatch):
     names = ["MODEL_PROVIDER", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "OPENAI_API_KEY",
              "OPENAI_MODEL", "OPENAI_API", "OPENAI_REASONING_EFFORT"]
@@ -76,7 +80,7 @@ async def test_ollama_tool_roundtrip_uses_local_endpoint_without_thinking():
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         model = create_model(settings, http_client=client)
-        agent = create_agent(settings, "user", SimpleNamespace(knowledge=SimpleNamespace(search_bundle=search)), model=model)
+        agent = create_agent(settings, "user", SimpleNamespace(knowledge=SimpleNamespace(search_bundle=search, catalog=no_catalog)), model=model)
         result = await agent.run("检查工具流转")
     assert result.output == "完成" and calls == [["住宿限额"]] and len(requests) == 2
 
@@ -178,7 +182,7 @@ async def test_vllm_tool_roundtrip_sends_bearer_and_uses_server_default_thinking
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         model = create_model(settings, http_client=client)
-        agent = create_agent(settings, "user", SimpleNamespace(knowledge=SimpleNamespace(search_bundle=search)), model=model)
+        agent = create_agent(settings, "user", SimpleNamespace(knowledge=SimpleNamespace(search_bundle=search, catalog=no_catalog)), model=model)
         result = await agent.run("检查工具流转")
     assert result.output == "完成" and calls == [["住宿限额"]] and len(requests) == 2
     assert "timeout" not in model_settings(settings, "user")
@@ -230,7 +234,7 @@ async def test_openai_tool_roundtrip_has_no_deepseek_parameters(api, tool_name):
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         model = create_model(settings, http_client=client)
-        agent = create_agent(settings, "user", SimpleNamespace(knowledge=SimpleNamespace(search_bundle=search)), model=model)
+        agent = create_agent(settings, "user", SimpleNamespace(knowledge=SimpleNamespace(search_bundle=search, catalog=no_catalog)), model=model)
         result = await agent.run("检查工具流转")
     if tool_name == "search_documents":
         assert result.output == "完成" and calls == [["住宿限额", "凭据报销"]]
