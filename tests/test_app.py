@@ -656,3 +656,24 @@ def test_running_conversation_cannot_be_archived(tmp_path):
         client.portal.call(mark_running)
         response = client.post(f"/api/conversations/{conversation['id']}/archive", json={"archived": True})
         assert response.status_code == 409
+
+
+def test_original_pdf_is_watermarked_except_for_super_admin(tmp_path):
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    def page_texts(raw):
+        return [page.extract_text() for page in PdfReader(BytesIO(raw)).pages]
+
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client)
+        document_id = client.get("/api/documents").json()[0]["id"]
+        original = client.get(f"/api/documents/{document_id}/file").content
+        assert "员工小林" not in "".join(page_texts(original))
+        for username, name in (("alice", "员工小林"), ("carol", "管理员小王")):
+            login(client, username)
+            stamped = client.get(f"/api/documents/{document_id}/file").content
+            texts = page_texts(stamped)
+            assert len(texts) == len(page_texts(original))
+            assert all(re.search(rf"{name} {username} \d{{4}}-\d\d-\d\d \d\d:\d\d", text) for text in texts)

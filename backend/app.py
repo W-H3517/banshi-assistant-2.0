@@ -3,6 +3,7 @@ import mimetypes
 import secrets
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -54,6 +55,7 @@ from .marks import router as marks_router
 from .parsing import MAX_FILE_BYTES
 from .uploads import MAX_BATCH_FILES, UploadQueue, check_file, clean_name, upload_failure
 from .users import router as users_router
+from .watermark import stamp, watermark_text
 
 UserDep = Annotated[User, Depends(current_user)]
 SessionUserDep = Annotated[User, Depends(session_user)]
@@ -416,6 +418,10 @@ def create_app(settings=None, *, agent_factory=create_agent):
             raw = await session.scalar(select(Document.original).where(Document.id == document_id))
         if raw is None:
             raise HTTPException(404, "制度不存在")
+        # 高级管理员看原件，其他人拿到的 PDF 每页盖上本人姓名、账号和查看时间。
+        if user.role != "admin":
+            text = watermark_text(user.name, user.username, datetime.now())
+            raw = await asyncio.to_thread(stamp, raw, text)
         return Response(raw, media_type="application/pdf", headers={
             "Content-Disposition": 'inline; filename="document.pdf"',
             "X-Content-Type-Options": "nosniff",
