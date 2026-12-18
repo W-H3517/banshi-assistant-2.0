@@ -14,6 +14,8 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter
 from sqlalchemy import delete, select, update
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
+from .access import record_access
+from .access import router as access_router
 from .agent import create_agent
 from .auth import (
     COOKIE,
@@ -60,6 +62,11 @@ SessionUserDep = Annotated[User, Depends(session_user)]
 # 账号不存在时也校验一次密码，响应快慢不暴露账号是否存在。
 DUMMY_HASH = password_hash(secrets.token_hex(8))
 MAX_SELECTION = 2000
+# 页面只加载本站脚本：即使哪天有地方漏了转义，注入的脚本也执行不了、发不出站外。
+# Element Plus 用行内样式；pdf.js 用 wasm、worker 和 blob/data 图片。
+CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; "
+       "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
 
 
 class Credentials(BaseModel):
@@ -176,7 +183,8 @@ def create_app(settings=None, *, agent_factory=create_agent):
             await db.engine.dispose()
             logs.close()
 
-    app = FastAPI(title="办事助手", lifespan=lifespan)
+    # 不提供 /docs、/redoc、/openapi.json：它们不需登录就能列出全部接口。
+    app = FastAPI(title="办事助手", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     # 列表接口和前端脚本压缩后约为原来的五分之一；PDF 本身已压缩，不再重复压缩。
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6,
                        exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/pdf"))
@@ -196,6 +204,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Content-Security-Policy"] = CSP
         return response
 
     @app.get("/api/health")
@@ -403,8 +412,17 @@ def create_app(settings=None, *, agent_factory=create_agent):
             raise HTTPException(404, "制度不存在")
         return public_document(doc)
 
+    async def document_title(document_id):
+        async with app.state.db.sessions() as session:
+            title = await session.scalar(select(Document.title).where(Document.id == document_id))
+        if title is None:
+            raise HTTPException(404, "制度不存在")
+        return title
+
     @app.get("/api/documents/{document_id}/chunk-preview")
     async def chunk_preview(document_id: str, user: UserDep):
+        """片段正文就是制度全文，和原件一样记访问、限频率。"""
+        await record_access(app.state.db, user, document_id, await document_title(document_id), "text")
         preview = await app.state.db.knowledge.preview(document_id, is_staff(user))
         if preview is None:
             raise HTTPException(404, "制度不存在")
@@ -412,6 +430,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
 
     @app.get("/api/documents/{document_id}/file")
     async def original_pdf(document_id: str, user: UserDep):
+        await record_access(app.state.db, user, document_id, await document_title(document_id), "file")
         async with app.state.db.sessions() as session:
             raw = await session.scalar(select(Document.original).where(Document.id == document_id))
         if raw is None:
@@ -483,6 +502,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
         await app.state.chat.stop(conversation_id)
         return {"ok": True}
 
+    app.include_router(access_router)
     app.include_router(experience_router)
     app.include_router(feedback_router)
     app.include_router(marks_router)

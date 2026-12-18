@@ -240,7 +240,10 @@ function pinAt(event: MouseEvent, number: number) {
 }
 function switchOverlap(id: number) { pinned.value = id; hovered.value = [] }
 function reportError(cause: unknown) {
-  if (!closed && !isAbortError(cause)) error.value = cause instanceof Error ? cause.message : 'PDF 渲染失败，请重试'
+  if (closed || isAbortError(cause)) return
+  // 原件请求由 PDF.js 发出，被查看频率限制拒绝时它只给英文状态说明，这里换成中文。
+  if ((cause as { status?: number } | null)?.status === 429) error.value = '1 小时内查看的制度过多，请稍后再试；工作需要请联系管理员'
+  else error.value = cause instanceof Error ? cause.message : 'PDF 渲染失败，请重试'
 }
 
 /** 定位到要看的位置：有被引用片段时固定第一个并滚到它，否则滚到指定页。 */

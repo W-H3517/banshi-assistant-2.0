@@ -75,6 +75,21 @@ class UserEvent(Base):
     created_at: Mapped[str] = mapped_column(default=now, index=True)
 
 
+class DocumentAccess(Base):
+    """员工查看制度原件（file）或全文片段（text）的记录；blocked 为超过频率上限被拒绝的请求。
+
+    同一人同一份同一种方式 10 分钟内只记一次。不设外键：制度删除后记录保留，title 为当时的显示名。
+    """
+
+    __tablename__ = "document_access"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    document_id: Mapped[str]
+    title: Mapped[str] = mapped_column(default="")
+    kind: Mapped[str]
+    created_at: Mapped[str] = mapped_column(default=now, index=True)
+
+
 class Login(Base):
     __tablename__ = "logins"
     token_hash: Mapped[str] = mapped_column(String, primary_key=True)

@@ -2,13 +2,15 @@
 重置密码、强制下线。
 
 账号不提供删除：聊天、经验、反馈都关联账号，停用即可，历史记录保留。
-网页上设置的密码都是初始密码，员工首次登录须改成自己的。
+网页上设置的密码都是初始密码，员工首次登录须改成自己的。批量导入时每人随机生成不同的初始密码，
+只在导入结果里显示一次：共用一个初始密码的话，知道它的同事能抢先登录别人还没改密的账号。
 保护规则：网页上只能在普通员工和管理员之间切换；高级管理员的授予、撤销、停用和重置密码
 只能用 scripts/set_password.py 在后台操作，网页上只能改其姓名、强制下线。每次操作记入 user_events。
 """
 
 import asyncio
 import re
+import secrets
 import time
 from typing import Annotated, Literal
 
@@ -54,10 +56,17 @@ class ImportRow(BaseModel):
 
 
 class ImportBody(BaseModel):
-    """批量导入：所有账号共用 password 作为初始密码，首次登录各自修改。"""
+    """批量导入：每个账号随机生成初始密码，首次登录各自修改。"""
 
     rows: list[ImportRow] = Field(min_length=1, max_length=MAX_IMPORT)
-    password: str = Field(max_length=200)
+
+
+# 去掉 0/O、1/l/I 等易看错的字符，方便抄写或口头转告。
+PASSWORD_CHARS = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def random_password():
+    return "".join(secrets.choice(PASSWORD_CHARS) for _ in range(10))
 
 
 class UserChange(BaseModel):
@@ -119,26 +128,29 @@ async def create_user(body: NewUser, request: Request, user: UserDep):
 
 @router.post("/users/import", status_code=201)
 async def import_users(body: ImportBody, request: Request, user: UserDep):
-    """全部校验通过才导入；有问题时一条也不建，返回每行的问题。"""
+    """全部校验通过才导入；有问题时一条也不建，返回每行的问题。成功时返回每人的初始密码（只此一次）。"""
     admin_only(user)
-    encoded = await asyncio.to_thread(password_hash, body.password)
+    passwords = [random_password() for _ in body.rows]
     async with request.app.state.db.sessions() as session:
         taken = await taken_usernames(session)
         problems = []
-        for number, item in enumerate(body.rows, 1):
-            if problem := check_new(item.username, body.password, taken):
+        for number, (item, password) in enumerate(zip(body.rows, passwords, strict=True), 1):
+            if problem := check_new(item.username, password, taken):
                 problems.append(f"第 {number} 行 {item.username}：{problem}")
             taken.add(item.username.lower())
         if problems:
             raise HTTPException(422, "；".join(problems[:10]) + ("等" if len(problems) > 10 else ""))
-        rows = [User(username=item.username, name=item.name, role="employee", password=encoded,
-                     must_change_password=True) for item in body.rows]
+        encoded = await asyncio.gather(*(asyncio.to_thread(password_hash, p) for p in passwords))
+        rows = [User(username=item.username, name=item.name, role="employee", password=hashed,
+                     must_change_password=True) for item, hashed in zip(body.rows, encoded, strict=True)]
         session.add_all(rows)
         await session.flush()
         session.add_all(UserEvent(actor_id=user.id, target_id=row.id, action="create",
                                   detail="批量导入") for row in rows)
         await session.commit()
-    return {"created": len(rows)}
+    return {"created": len(rows), "accounts": [
+        {"username": item.username, "name": item.name, "password": password}
+        for item, password in zip(body.rows, passwords, strict=True)]}
 
 
 @router.patch("/users/{user_id}")
