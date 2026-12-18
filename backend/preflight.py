@@ -167,14 +167,14 @@ def check_cert(data_dir):
     return [], []
 
 
-def run(settings, host=HOST, https=False):
+def run(settings, host=HOST, https=False, port=PORT):
     """返回 (不通过项, 提醒)；依赖缺失时其余检查无法进行，直接返回。"""
     problems = check_packages()
     if problems:
         return problems, []
     index_problems, warnings = check_index(settings.data_dir)
     problems = (check_models(settings.model_cache_dir) + check_schema(settings.data_dir)
-                + index_problems + check_port(host))
+                + index_problems + check_port(host, port))
     if not https:
         return problems, warnings
     cert_problems, cert_warnings = check_cert(settings.data_dir)
