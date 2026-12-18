@@ -3,6 +3,7 @@
  * 制度阅读器，知识库和聊天证据栏共用。
  * 两种模式：切分预览（默认，叠加检索片段的高亮）和原文（只显示 PDF）。
  * 传入 focusNodes 时，属于这些段落的片段作为“被引用片段”突出显示并滚动到位。
+ * citing（聊天证据栏）：只显示原文和被引用处的荧光标记，顶部列出引用位置；管理员可切到切分预览。
  */
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, triggerRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -49,11 +50,14 @@ const props = defineProps<{
   stacked?: boolean
   /** 打开后直接选中的片段序号（片段标记列表用）。 */
   ordinal?: number
+  /** 聊天里点开引用：默认看原文，只标出被引用处。 */
+  citing?: boolean
 }>()
 const emit = defineEmits<{ loaded: [document: Document]; marked: [] }>()
 GlobalWorkerOptions.workerSrc = workerUrl
 
-const mode = ref<'chunks' | 'pdf'>('chunks')
+/** cited：原文加被引用处标记，只在 citing 下使用。 */
+const mode = ref<'chunks' | 'pdf' | 'cited'>(props.citing ? 'cited' : 'chunks')
 const loading = ref(true)
 const error = ref('')
 const result = shallowRef<Preview>()
@@ -110,6 +114,21 @@ const activePath = computed(() => {
   const row = chunk.row !== undefined ? ` · 表格第 ${chunk.row} 行` : ''
   return `${path}${row} · 第 ${chunk.pages.join('、')} 页`
 })
+/** 被引用的片段，按页码先后排列，供引用位置条使用。 */
+const citedChunks = computed(() => (result.value?.chunks || []).filter(c => cited.value.has(c.ordinal))
+  .sort((a, b) => (a.pages[0] ?? 0) - (b.pages[0] ?? 0) || a.ordinal - b.ordinal))
+/** 引用位置条上当前选中的片段；未能在页面上标出的片段在条下显示文字。 */
+const citedPick = ref<number | null>(null)
+const citedPicked = computed(() => citedChunks.value.find(c => c.ordinal === citedPick.value))
+/** 一处引用的简称：有条号用条号，否则取正文开头（过长由样式截断）。 */
+function citedLabel(chunk: Chunk) {
+  const name = chunk.source.article || chunk.body.replace(/\s+/g, '').slice(0, 24) || chunk.title
+  return chunk.row !== undefined ? `${name} · 表格第 ${chunk.row} 行` : name
+}
+function pickCited(chunk: Chunk) {
+  citedPick.value = chunk.ordinal
+  scrollToRegion(chunk.regions[0], chunk.pages[0]!)
+}
 const pageRegions = computed(() => {
   const grouped: Record<number, (Region & { ordinal: number })[]> = {}
   for (const chunk of result.value?.chunks || []) for (const rect of chunk.regions) {
@@ -256,11 +275,12 @@ function reveal() {
   const chunk = chunks.find(c => c.pages.includes(page)) ?? chunks[0]
   hovered.value = []
   if (!chunk) {
-    pinned.value = null; pinnedGroup.value = []
+    pinned.value = null; pinnedGroup.value = []; citedPick.value = null
     scrollToRegion(undefined, page)
     return
   }
-  mode.value = 'chunks'
+  if (!props.citing) mode.value = 'chunks'
+  citedPick.value = chunk.ordinal
   pinned.value = chunk.ordinal; pinnedGroup.value = [chunk.ordinal]
   scrollToRegion(chunk.regions.find(r => r.page === page) ?? chunk.regions[0], page)
 }
@@ -325,8 +345,30 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="reader" :class="{ stacked }">
-    <div class="tools">
+  <div class="reader" :class="{ stacked, citing }">
+    <div v-if="citing && result" class="cite-bar">
+      <div class="cite-chips">
+      <template v-if="mode !== 'chunks'">
+        <template v-if="citedChunks.length">
+          <span class="cite-count">引用 {{ citedChunks.length }} 处</span>
+          <button
+            v-for="chunk in citedChunks" :key="chunk.ordinal" class="cite-chip" :class="{ on: citedPick === chunk.ordinal, unlocated: !chunk.regions.length }"
+            :title="`${citedLabel(chunk)}（第 ${chunk.pages.join('、')} 页）`" @click="pickCited(chunk)"
+          >
+            <span class="cite-name">{{ citedLabel(chunk) }}</span><span class="cite-page">P{{ chunk.pages[0] }}</span>
+          </button>
+        </template>
+        <span v-else class="cite-count">引用在第 {{ page ?? 1 }} 页</span>
+      </template>
+      <span v-else class="cite-count">切分预览</span>
+      </div>
+      <button v-if="staff" class="cite-switch" @click="mode = mode === 'chunks' ? 'cited' : 'chunks'">{{ mode === 'chunks' ? '返回原文' : '切分预览' }}</button>
+    </div>
+    <div v-if="citing && mode !== 'chunks' && citedPicked && !citedPicked.regions.length" class="cite-quote">
+      <span>这段未能在页面上标出，原文如下（第 {{ citedPicked.pages.join('、') }} 页）：</span>
+      <p>{{ citedPicked.body }}</p>
+    </div>
+    <div v-if="!citing" class="tools">
       <div class="segmented" role="tablist" aria-label="显示模式">
         <button role="tab" :aria-selected="mode === 'chunks'" :class="{ on: mode === 'chunks' }" @click="mode = 'chunks'">切分预览</button>
         <button role="tab" :aria-selected="mode === 'pdf'" :class="{ on: mode === 'pdf' }" @click="mode = 'pdf'">原文</button>
@@ -365,8 +407,15 @@ onBeforeUnmount(() => {
             </button>
             <VuePDF v-if="rendered.has(item.number)" ref="pdfPages" :pdf="pdf" :page="item.number" :width="pageWidth" :auto-destroy="false" @error="reportError">
               <template #overlay="{ width, height }">
+                <div v-if="mode === 'cited' && width && height" class="overlay passive" :style="{ width: `${width}px`, height: `${height}px` }">
+                  <span
+                    v-for="(rect, index) in (pageRegions[item.number] || []).filter(r => cited.has(r.ordinal))" :key="index"
+                    class="mark cited-mark" :class="{ on: citedPick === rect.ordinal }"
+                    :style="{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` }"
+                  />
+                </div>
                 <div
-                  v-if="mode === 'chunks' && width && height" class="overlay" :style="{ width: `${width}px`, height: `${height}px` }"
+                  v-else-if="mode === 'chunks' && width && height" class="overlay" :style="{ width: `${width}px`, height: `${height}px` }"
                   @mousemove="hovered = hits($event, item.number)" @mouseleave="hovered = []" @click="pinAt($event, item.number)"
                 >
                   <span
@@ -378,6 +427,7 @@ onBeforeUnmount(() => {
             </VuePDF>
           </div>
         </div>
+        <span v-if="citing && mode !== 'chunks'" class="page-pill">{{ currentPage }} / {{ result.pages.length }}</span>
         <aside v-if="mode === 'chunks'" class="detail">
           <div v-if="choices.length > 1" class="overlap">
             <span>此处属于多个片段：</span>
@@ -455,6 +505,27 @@ onBeforeUnmount(() => {
 .sheet { position: relative; margin: 0 auto 16px; background: var(--paper); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
 .overlay { position: absolute; top: 0; left: 0; cursor: pointer; }
 .mark { position: absolute; pointer-events: none; mix-blend-mode: multiply; }
+/* 聊天证据栏：原文上只用荧光笔样式标出被引用处，其余保持干净。 */
+.overlay.passive { pointer-events: none; cursor: default; }
+.cited-mark { background: var(--cite-mark); opacity: .55; border-radius: 2px; transition: opacity .2s; }
+.cited-mark.on { opacity: .8; }
+.citing .body { position: relative; }
+.citing .pages { padding: 16px 16px 40px; }
+.citing .sheet { border-radius: 2px; box-shadow: 0 1px 2px rgba(31, 42, 55, .08), 0 6px 20px rgba(31, 42, 55, .08); }
+.cite-bar { flex-shrink: 0; display: flex; align-items: flex-start; gap: 8px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.cite-chips { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cite-count { color: var(--text-3); font-size: var(--fs-xs); margin-right: 2px; white-space: nowrap; }
+.cite-chip { display: inline-flex; align-items: center; gap: 6px; max-width: min(200px, 100%); height: 26px; padding: 0 8px 0 10px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface); color: var(--text-2); font-size: var(--fs-xs); cursor: pointer; }
+.cite-chip:hover { border-color: var(--border-strong); color: var(--text); }
+.cite-chip.on { border-color: var(--cite-mark-strong); background: var(--cite-mark-soft); color: var(--text); }
+.cite-chip.unlocated { border-style: dashed; }
+.cite-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cite-page { flex-shrink: 0; color: var(--text-3); }
+.cite-switch { flex-shrink: 0; border: 0; background: none; padding: 0 4px; line-height: 26px; white-space: nowrap; color: var(--text-3); font-size: var(--fs-xs); cursor: pointer; }
+.cite-switch:hover { color: var(--primary); }
+.cite-quote { flex-shrink: 0; max-height: 30%; overflow: auto; padding: 10px 16px; background: var(--cite-mark-soft); border-bottom: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-xs); }
+.cite-quote p { margin: 4px 0 0; color: var(--text); font-size: var(--fs-s); line-height: 1.8; white-space: pre-wrap; }
+.page-pill { position: absolute; right: 24px; bottom: 12px; padding: 2px 10px; border-radius: 11px; background: rgba(31, 42, 55, .62); color: #fff; font-size: var(--fs-xs); line-height: 20px; pointer-events: none; }
 .detail { width: 320px; flex-shrink: 0; overflow: auto; padding: 14px 16px; background: var(--surface); border-left: 1px solid var(--border); line-height: 1.7; }
 .stacked .detail { width: auto; max-height: 38%; border-left: 0; border-top: 1px solid var(--border); }
 .detail-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }

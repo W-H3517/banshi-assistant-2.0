@@ -33,6 +33,10 @@
   --chunk-green: #6ac8aa;
   --chunk-violet: #b69cf0;
   --chunk-orange: #f0a17f;
+  /* 聊天里点开引用时原文上的荧光笔标记。 */
+  --cite-mark: #ffd84d;
+  --cite-mark-strong: #e0b100;
+  --cite-mark-soft: #fff8db;
 
   /* 制度与经验各用一套固定颜色，贯穿引用、来源和知识库。 */
   --doc: #2f64d6;
