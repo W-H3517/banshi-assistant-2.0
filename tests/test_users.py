@@ -21,16 +21,21 @@ def test_admin_creates_imports_and_new_users_must_change_password(tmp_path):
             response = client.post("/api/admin/users", json={
                 "username": "lisi", "name": "李四", "password": INITIAL} | body)
             assert response.json()["detail"] == detail
-        refused = client.post("/api/admin/users/import", json={"password": INITIAL, "rows": [
+        refused = client.post("/api/admin/users/import", json={"rows": [
             {"username": "wangwu", "name": "王五"}, {"username": "wangwu", "name": "王五二"}]})
         assert refused.json()["detail"] == "第 2 行 wangwu：账号已存在"
-        assert client.post("/api/admin/users/import", json={"password": INITIAL, "rows": [
-            {"username": "wangwu", "name": "王五"}, {"username": "zhaoliu", "name": "赵六"}]}
-        ).json() == {"created": 2}
+        imported = client.post("/api/admin/users/import", json={"rows": [
+            {"username": "wangwu", "name": "王五"}, {"username": "zhaoliu", "name": "赵六"}]}).json()
+        assert imported["created"] == 2
+        passwords = {row["username"]: row["password"] for row in imported["accounts"]}
+        # 每人随机、互不相同的初始密码，不能用别人的初始密码登录。
+        assert passwords["wangwu"] != passwords["zhaoliu"] and len(passwords["wangwu"]) == 10
+        assert client.post("/api/login", json={
+            "username": "zhaoliu", "password": passwords["wangwu"]}).status_code == 401
         users = {row["username"]: row for row in client.get("/api/admin/users").json()}
         assert set(users) == {"admin", "alice", "zhangsan", "wangwu", "zhaoliu"}
         assert [e["action"] for e in client.get("/api/admin/user-events").json()].count("create") == 3
-        me = client.post("/api/login", json={"username": "wangwu", "password": INITIAL}).json()
+        me = client.post("/api/login", json={"username": "wangwu", "password": passwords["wangwu"]}).json()
         assert me["must_change_password"] is True
         assert client.get("/api/documents").status_code == 403
 
