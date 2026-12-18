@@ -44,8 +44,8 @@ watch(() => props.evidence, async (evidence, _, onCleanup) => {
       <span class="kind-tag" :class="evidence.kind">{{ evidence.kind === 'document' ? '制度' : '经验' }}</span>
       <div class="title">
         <template v-if="evidence.kind === 'document'">
-          <h2>{{ info?.title || '制度原文' }}</h2>
-          <p v-if="info">{{ info.filename }} · 共 {{ info.page_count }} 页</p>
+          <h2 :title="info ? `${info.title}\n${info.filename}` : undefined">{{ info?.title || '制度原文' }}</h2>
+          <p v-if="info">共 {{ info.page_count }} 页</p>
         </template>
         <template v-else>
           <h2>{{ experience?.tags.join(' · ') || '经验详情' }}</h2>
@@ -59,7 +59,7 @@ watch(() => props.evidence, async (evidence, _, onCleanup) => {
       <el-button text :icon="Close" aria-label="关闭证据栏" title="关闭" @click="emit('close')" />
     </header>
     <DocumentReader
-      v-if="evidence.kind === 'document'" stacked
+      v-if="evidence.kind === 'document'" stacked citing
       :document-id="evidence.id" :page="evidence.page" :focus-nodes="evidence.nodes" @loaded="info = $event"
     />
     <div v-else v-loading="!experience" class="experience">
