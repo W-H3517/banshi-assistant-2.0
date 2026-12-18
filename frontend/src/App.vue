@@ -2,10 +2,13 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { clearSession } from './session'
+import { useAuthStore } from './stores/auth'
+import Watermark from './components/Watermark.vue'
 
 const router = useRouter()
 const route = useRoute()
 const ready = ref(false)
+const auth = useAuthStore()
 
 /** 登录过期：回到登录页并提示，重新登录后回到原来的页面。 */
 function expire() {
@@ -24,4 +27,5 @@ onUnmounted(() => window.removeEventListener('session-expired', expire))
 <template>
   <div v-if="!ready" class="loading-screen">正在打开办事助手…</div>
   <RouterView v-else />
+  <Watermark v-if="auth.user && auth.user.role !== 'admin'" />
 </template>

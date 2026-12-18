@@ -26,6 +26,8 @@ dependencies = [
     "rapid-table==3.0.2",
     "pillow>=12",
     "httpx2[socks]>=2.16",
+    "pypdf>=6",
+    "reportlab>=5.1.0",
 ]
 
 [tool.uv]
@@ -39,7 +41,6 @@ dev = [
     "pytest-asyncio>=1",
     "ruff>=0.11",
     "httpx>=0.28",
-    "reportlab>=5.1.0",
     "openpyxl>=3.1.5",
 ]
 
