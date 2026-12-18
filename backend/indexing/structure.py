@@ -6,7 +6,8 @@
 
 from uuid import uuid4
 
-from ..parsing.markers import article_label, heading_level
+from ..parsing.markers import article_label, heading_level, question_heading_level
+from .kinds import HANDBOOK, REGULATION
 from .table_text import grid_content, row_content
 
 TABLE_WARNING = "表格字段、单位及续页表头为解析结果，请核对原文"
@@ -72,7 +73,7 @@ def source_path(by_id, node, body_heading_id=None):
     return " / ".join(reversed(chapters)), " / ".join(reversed(articles))
 
 
-def build_structure(sections, tables, title, filename):
+def build_structure(sections, tables, title, filename, document_kind=REGULATION):
     # 8 位代次足以区分库内各次解析；代次列有唯一约束，碰撞时入库报错而不会误读。
     generation = uuid4().hex[:8]
     nodes, units, by_id = [], [], {}
@@ -163,6 +164,8 @@ def build_structure(sections, tables, title, filename):
             continue
         spans = section["source_spans"]
         level = heading_level(content)
+        if level is None and document_kind == HANDBOOK:
+            level = question_heading_level(content)
         if level is not None:
             headings = {key: node for key, node in headings.items() if key < level}
             if level < 3:

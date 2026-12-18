@@ -25,7 +25,7 @@ LEGACY_TABLES = ("chunks", "document_parses")  # 更早的索引表，替换时�
 
 async def rebuild(db, settings, outdated=False):
     kb = await KnowledgeBase.create(db, settings)
-    statement = select(Document.id, Document.filename, Document.sha256, Document.original).order_by(Document.id)
+    statement = select(Document.id, Document.filename, Document.sha256, Document.original, Document.kind).order_by(Document.id)
     if outdated:
         statement = statement.outerjoin(DocumentIndex).where(
             DocumentIndex.version.is_(None) | (DocumentIndex.version != INDEX_VERSION))
@@ -38,11 +38,11 @@ async def rebuild(db, settings, outdated=False):
 
     timings = []
 
-    async def prepare(number, document_id, filename, digest, raw):
+    async def prepare(number, document_id, filename, digest, raw, kind):
         # 最多同时解析 PARSE_WORKERS 份；结果按原顺序收集。
         async with kb.parse_slots:
             print(f"[{number}/{len(originals)}] 解析及建立向量：{filename}", flush=True)
-            _, snapshot, vectors, timing = await kb.prepare_timed(filename, raw)
+            _, snapshot, vectors, timing = await kb.prepare_timed(filename, raw, kind)
         pages, scanned = len(snapshot["meta"]["pages"]), len(snapshot["meta"]["ocr_pages"])
         timings.append((pages, scanned, timing))
         print(f"    {pages} 页（扫描 {scanned} 页）：解析识别和切分 {timing['parse']:.1f} 秒，"

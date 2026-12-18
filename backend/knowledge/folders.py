@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from ..db import Document, Folder
+from ..indexing.kinds import KINDS, document_kind
 
 MAX_NAME = 100
 MAX_TITLE = 200
@@ -77,6 +78,21 @@ class Folders:
             rows = await session.scalars(select(Folder).order_by(Folder.name))
             return [public_folder(folder) for folder in rows]
 
+    async def catalog(self):
+        """给模型看的全库文件目录：按目录路径分组列出显示名和文件 id，根目录下的文件放最后。"""
+        async with self.db.sessions() as session:
+            paths = folder_paths(list(await session.scalars(select(Folder))))
+            documents = (await session.execute(
+                select(Document.id, Document.title, Document.folder_id))).all()
+        groups = {}
+        for document in documents:
+            groups.setdefault(paths.get(document.folder_id, ""), []).append(document)
+        lines = []
+        for path in sorted(groups, key=lambda path: (path == "", path)):
+            lines.append(f"{path or '根目录'}：")
+            lines += [f"- {title}（id {key}）" for key, title, _ in sorted(groups[path], key=lambda d: d.title)]
+        return "\n".join(lines)
+
     async def create_folder(self, name, parent_id):
         name = clean_folder_name(name)
         async with self.upload_lock, self.db.sessions() as session:
@@ -124,6 +140,19 @@ class Folders:
             document.title = title
             await session.commit()
             return title
+
+    async def set_kind(self, document_id, kind):
+        """改文件类型（决定切分规则）。返回实际类型是否改变：变了要重建这一份才按新规则切分。"""
+        if kind not in KINDS:
+            raise FolderError("文件类型不存在")
+        async with self.upload_lock, self.db.sessions() as session:
+            document = await session.get(Document, document_id)
+            if document is None:
+                raise LookupError("制度不存在")
+            changed = document_kind(document.kind, document.filename) != kind
+            document.kind = kind
+            await session.commit()
+            return changed
 
     @staticmethod
     async def ensure_path(session, parent_id, names):

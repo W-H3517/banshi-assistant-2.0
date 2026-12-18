@@ -212,3 +212,18 @@ def test_reindex_command_only_outdated(tmp_path):
         assert before[first] != after[first] and all(before[key] == after[key] for key in rest)
         client.portal.call(rebuild, db, settings, True)
         assert client.portal.call(generations) == after
+
+
+def test_catalog_lists_every_document_grouped_by_folder(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        login(client)
+        docs = {doc["id"]: doc["title"] for doc in client.get("/api/documents").json()}
+        d0, d1, d2 = sorted(docs)
+        finance = folder(client, "财务")
+        reimburse = folder(client, "报销", finance)
+        assert move(client, finance, [d0]).status_code == 200
+        assert move(client, reimburse, [d1]).status_code == 200
+        lines = client.portal.call(client.app.state.db.knowledge.catalog).splitlines()
+        assert lines == ["财务：", f"- {docs[d0]}（id {d0}）",
+                         "财务/报销：", f"- {docs[d1]}（id {d1}）",
+                         "根目录：", f"- {docs[d2]}（id {d2}）"]

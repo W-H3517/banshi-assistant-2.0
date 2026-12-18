@@ -19,6 +19,7 @@ from ..db import (
     User,
 )
 from ..indexing import INDEX_VERSION, prepare_document
+from ..indexing.kinds import document_kind
 from ..marks import delete_marks, document_marks, on_template, relink, user_names
 from ..preflight import incompatible, outdated_message, stale_message
 from .forms import delete_templates, public_template
@@ -75,9 +76,9 @@ class DuplicateDocument(ValueError):
 
 
 def public_document(doc):
-    return {key: getattr(doc, key) for key in (
+    return {**{key: getattr(doc, key) for key in (
         "id", "folder_id", "title", "filename", "created_at", "preview", "page_count", "chunk_count",
-    )}
+    )}, "kind": document_kind(doc.kind, doc.filename)}
 
 
 def new_document(title, filename, raw, snapshot, user_id, folder_id=None):
@@ -89,16 +90,18 @@ def new_document(title, filename, raw, snapshot, user_id, folder_id=None):
 
 
 class Library:
-    async def prepare(self, filename, raw):
-        """解析并计算向量，不写库；失败时不留下任何半成品。页数超过上传上限的直接拒绝。"""
-        title, snapshot, vectors, _ = await self.prepare_timed(filename, raw)
+    async def prepare(self, filename, raw, kind=None):
+        """解析并计算向量，不写库；失败时不留下任何半成品。页数超过上传上限的直接拒绝。
+
+        kind 是库里设定的文件类型，为空时按文件名判断。"""
+        title, snapshot, vectors, _ = await self.prepare_timed(filename, raw, kind)
         return title, snapshot, vectors
 
-    async def prepare_timed(self, filename, raw):
+    async def prepare_timed(self, filename, raw, kind=None):
         """同 prepare，另返回两段用时（秒）：解析（含扫描页识别）和切分、计算向量。"""
         start = time.perf_counter()
         title, snapshot = await asyncio.to_thread(
-            prepare_document, raw, filename, self.embeddings, self.ocr, self.max_pages,
+            prepare_document, raw, filename, self.embeddings, self.ocr, self.max_pages, kind,
         )
         parsed = time.perf_counter()
         vectors = await asyncio.to_thread(self.embeddings.passages, snapshot["chunks"])
@@ -143,12 +146,12 @@ class Library:
         返回新的片段数和切分是否与原来相同；制度已删除时报 LookupError。
         """
         async with self.db.sessions() as session:
-            row = (await session.execute(select(Document.filename, Document.original).where(
+            row = (await session.execute(select(Document.filename, Document.kind, Document.original).where(
                 Document.id == document_id))).one_or_none()
         if row is None:
             raise LookupError("制度已删除")
         async with self.parse_slots:
-            _, snapshot, vectors = await self.prepare(row.filename, row.original)
+            _, snapshot, vectors = await self.prepare(row.filename, row.original, row.kind)
         async with self.upload_lock, self.db.sessions() as session:
             document = await session.get(Document, document_id)
             if document is None:

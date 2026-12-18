@@ -111,6 +111,8 @@ class Document(Base):
     reviewed_at: Mapped[str | None]
     reviewed_by: Mapped[str | None]
     reviewed_generation: Mapped[str | None]
+    # 文件类型（indexing/kinds.py），决定切分规则；为空表示按原始文件名自动判断，高级管理员改过才有值。
+    kind: Mapped[str | None]
 
 
 class DocumentEvent(Base):
@@ -383,7 +385,7 @@ ADDED_COLUMNS = {
     },
     "index_chunks": {"excluded": "BOOLEAN NOT NULL DEFAULT 0"},
     "documents": {"reviewed_at": "VARCHAR", "reviewed_by": "VARCHAR",
-                  "reviewed_generation": "VARCHAR"},
+                  "reviewed_generation": "VARCHAR", "kind": "VARCHAR"},
     "upload_batches": {"kind": "VARCHAR NOT NULL DEFAULT 'upload'"},
     "conversations": {"archived": "BOOLEAN NOT NULL DEFAULT 0"},
     "experiences": {"source_conversation_id": "VARCHAR", "source_message_index": "INTEGER",

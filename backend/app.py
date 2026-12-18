@@ -110,6 +110,12 @@ class Move(Selection):
     folder_id: str | None = None  # 目标目录，None 为根目录
 
 
+class DocumentKind(BaseModel):
+    """文件类型：regulation 正式制度、handbook 手册指南（indexing/kinds.py）。"""
+
+    kind: str
+
+
 class DocumentTitle(BaseModel):
     """显示名；留空恢复为原始文件名去掉 .pdf。"""
 
@@ -325,6 +331,15 @@ def create_app(settings=None, *, agent_factory=create_agent):
         """改显示名：检索结果、引用和资料库里用它；原始文件名和片段不变，无需重建索引。"""
         require_staff(user, "修改制度显示名")
         return {"title": await folder_call(app.state.db.knowledge.rename_document(document_id, body.title))}
+
+    @app.put("/api/documents/{document_id}/kind")
+    async def set_document_kind(document_id: str, body: DocumentKind, user: UserDep):
+        """改文件类型（决定切分规则），只有高级管理员能改；类型变了就排队重建这一份，返回重建批次。"""
+        if user.role != "admin":
+            raise HTTPException(403, "仅高级管理员可以修改文件类型")
+        changed = await folder_call(app.state.db.knowledge.set_kind(document_id, body.kind))
+        batch = await app.state.uploads.create_reindex(user.id, [document_id]) if changed else None
+        return {"kind": body.kind, "batch": batch}
 
     @app.post("/api/documents", status_code=201)
     async def upload(file: UploadFile, user: UserDep, folder_id: Annotated[str | None, Form()] = None):

@@ -33,7 +33,10 @@ export interface Conversation {
 /** 人工校验状态：none 未校验、done 已校验、stale 校验后重建过索引（待复核）；只有管理员拿得到。
  * Document.outdated（也只有管理员拿得到）：索引按旧版切分规则建立，可以照常使用，选中后可重建。 */
 export interface Review { state: 'none' | 'done' | 'stale'; at?: string; by?: string }
-export interface Document { id: string; folder_id: string | null; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number; review?: Review; outdated?: boolean }
+export interface Document { id: string; folder_id: string | null; title: string; filename: string; preview: string; created_at: string; page_count: number; chunk_count: number; match_page?: number; review?: Review; outdated?: boolean; kind: DocumentKind }
+/** 文件类型，决定切分规则：正式制度按公文格式，手册指南另认问答体的编号问句小标题。 */
+export type DocumentKind = 'regulation' | 'handbook'
+export const DOCUMENT_KINDS: Record<DocumentKind, string> = { regulation: '正式制度', handbook: '手册指南' }
 
 /** 填表模板：管理员标出的空白表格页；document_title 只在全部模板列表里有。 */
 export interface FormTemplate {
