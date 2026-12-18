@@ -37,9 +37,27 @@ LAST_LEVEL_MIN = 3  # 末级去掉标点后至少这么长，才与正文开头�
 SHARED_PATH_MIN = 10  # 上级路径至少这么长才换成编号，短路径直接写出更易读
 
 
+# 分词器：jieba 默认词典加上管理员维护的术语词典（如“公务卡”，否则会被切成“公务”并丢掉单字“卡”）。
+# 改词典时整个换掉而不是在全局词典里增删，删掉的词不会残留，也不会误删 jieba 自带的词。
+tokenizer = jieba.dt
+
+
+def load_glossary(words):
+    """用默认词典加 words 新建分词器并替换当前的；读默认词典约一秒，调用方放到线程里。"""
+    global tokenizer
+    if not words:
+        tokenizer = jieba.dt  # 默认分词器从不加词，词典清空时直接换回
+        return
+    fresh = jieba.Tokenizer()
+    fresh.initialize()
+    for word in words:
+        fresh.add_word(word)
+    tokenizer = fresh
+
+
 def terms(text, precise=False):
     """检索词：默认用搜索模式细分（长词再拆出短词）；precise=True 只取精确分词的完整词。"""
-    words = jieba.cut(text) if precise else jieba.cut_for_search(text)
+    words = tokenizer.cut(text) if precise else tokenizer.cut_for_search(text)
     return [word.casefold() for word in words
             if word not in STOP_WORDS and re.search(r"\w", word) and len(word) > 1]
 

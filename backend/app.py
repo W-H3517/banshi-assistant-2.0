@@ -42,6 +42,8 @@ from .db import (
 )
 from .db import now as now_iso
 from .examples import router as examples_router
+from .glossary import apply_glossary, saved_words
+from .glossary import router as glossary_router
 from .experiences import router as experience_router
 from .feedback import router as feedback_router
 from .feedback import user_feedback
@@ -167,6 +169,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
             app.state.login_guard = LoginGuard()
             db.knowledge = await KnowledgeBase.create(db, settings)
             await db.knowledge.check_index()
+            await apply_glossary(db, await saved_words(db))
             await db.knowledge.seed()
             await db.knowledge.backfill_experiences()
             app.state.chat = ChatService(db, settings, agent_factory, logs.instrumentation)
@@ -504,6 +507,7 @@ def create_app(settings=None, *, agent_factory=create_agent):
     app.include_router(forms_router)
     app.include_router(users_router)
     app.include_router(examples_router)
+    app.include_router(glossary_router)
 
     frontend = ROOT / "frontend/dist"
     if frontend.exists():

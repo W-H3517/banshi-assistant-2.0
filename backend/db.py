@@ -366,7 +366,7 @@ class AnswerFeedback(Base):
 
 
 class AppSetting(Base):
-    """管理员在网页上改的全局设置，一项一行，值存 JSON。目前只有新对话页的推荐问题（example_questions）。"""
+    """管理员在网页上改的全局设置，一项一行，值存 JSON。有新对话页的推荐问题（example_questions）和检索分词用的术语词典（term_glossary）。"""
 
     __tablename__ = "app_settings"
     key: Mapped[str] = mapped_column(String, primary_key=True)

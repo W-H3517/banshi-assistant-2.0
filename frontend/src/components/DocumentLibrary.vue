@@ -246,6 +246,27 @@ async function saveKind() {
   finally { savingKind.value = false }
 }
 
+/** 术语词典：加进检索分词的单位专有叫法，每行一个；保存即生效，不用重建索引。只有高级管理员能改。 */
+const glossaryOpen = ref(false)
+const glossaryDraft = ref('')
+const savingGlossary = ref(false)
+async function editGlossary() {
+  await guard(async () => {
+    glossaryDraft.value = (await api<{ words: string[] }>('/glossary')).words.join('\n')
+    glossaryOpen.value = true
+  })
+}
+async function saveGlossary() {
+  savingGlossary.value = true
+  try {
+    const words = glossaryDraft.value.split('\n').map(word => word.trim()).filter(Boolean)
+    const saved = await api<{ words: string[] }>('/glossary', { method: 'PUT', body: JSON.stringify({ words }) })
+    glossaryOpen.value = false
+    ElMessage.success(`术语词典已保存（${saved.words.length} 个词），检索即时生效`)
+  } catch (error) { showError(error) }
+  finally { savingGlossary.value = false }
+}
+
 onMounted(() => guard(() => library.load()))
 </script>
 
@@ -283,6 +304,7 @@ onMounted(() => guard(() => library.load()))
                 {{ item.value === 'all' ? item.label : `${item.label} ${reviewCounts[item.value]}` }}
               </button>
             </div>
+            <el-button v-if="auth.isSuper && !selecting" link type="primary" @click="editGlossary">术语词典</el-button>
             <el-button v-if="!selecting" link type="primary" :icon="Select" @click="select(true)">选择</el-button>
             <el-button v-else link type="primary" class="done" @click="select(false)">完成</el-button>
           </div>
@@ -353,6 +375,16 @@ onMounted(() => guard(() => library.load()))
       </template>
     </el-dialog>
     <DeleteDialog v-if="auth.isStaff" :target="deleteTarget" @close="deleteTarget = null" @deleted="deleted" />
+    <el-dialog v-model="glossaryOpen" title="术语词典" width="min(520px, 92vw)">
+      <p class="rename-note">每行一个本单位的专有叫法，如“公务卡”“公务之家”“三公经费”。检索时会把它们当成一个整词，避免被切碎（例如“公务卡”被切成“公务”，和公务出差、公务接待混在一起）。</p>
+      <el-input v-model="glossaryDraft" type="textarea" :rows="12" placeholder="公务卡&#10;公务之家&#10;三公经费" />
+      <p class="rename-note">保存后检索立即生效，不需要重建索引。每个词至少两个字，不含空格和标点。</p>
+      <template #footer>
+        <el-button @click="glossaryOpen = false">取消</el-button>
+        <el-button type="primary" :loading="savingGlossary" @click="saveGlossary">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog :model-value="!!kindEditing" title="文件类型" width="min(480px, 92vw)" @update:model-value="kindEditing = null">
       <el-radio-group v-model="newKind">
         <el-radio v-for="(label, value) in DOCUMENT_KINDS" :key="value" :value="value">{{ label }}</el-radio>
