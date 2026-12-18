@@ -20,12 +20,13 @@ def test_reload_uses_importable_factory_and_inherits_log_mode(monkeypatch, mode)
 
     monkeypatch.setattr("backend.__main__.uvicorn.run", capture)
     # 只验证启动参数；自检（模型、索引、端口）另有测试，不受本机是否已有后端在运行影响。
-    monkeypatch.setattr("backend.__main__.preflight.run", lambda settings, host, https: ([], []))
+    monkeypatch.setattr("backend.__main__.preflight.run", lambda settings, host, https, port: ([], []))
     main()
     assert callable(import_from_string(invocation["app"]))
     assert invocation["factory"] is True
     assert invocation["reload"] is True
     assert invocation["reload_dirs"] == [str(ROOT / "backend")]
+    assert invocation["port"] == 8000
     # 使用新 Python 进程加载配置，验证重载子进程不会丢失命令行指定的日志模式。
     result = subprocess.check_output([
         sys.executable, "-c",

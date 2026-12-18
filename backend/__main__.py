@@ -25,7 +25,7 @@ async def redirect_to_https(scope, receive, send):
     await send({"type": "http.response.body", "body": b""})
 
 
-async def serve_https(host, cert_file, key_file):
+async def serve_https(host, port, cert_file, key_file):
     """同一进程里跑两个服务：443 提供网页，8000 跳转。Ctrl+C 由网页服务接管，它停下后再停跳转服务。
 
     浏览器的 HTTPS 空闲连接在停服务时要等对方回应 TLS 关闭握手，不回就卡满 30 秒，
@@ -36,7 +36,7 @@ async def serve_https(host, cert_file, key_file):
         ssl_certfile=str(cert_file), ssl_keyfile=str(key_file), timeout_graceful_shutdown=5,
     ))
     redirect = uvicorn.Server(uvicorn.Config(
-        redirect_to_https, host=host, port=preflight.PORT, log_level="warning",
+        redirect_to_https, host=host, port=port, log_level="warning",
     ))
     redirect.capture_signals = contextlib.nullcontext
     redirecting = asyncio.create_task(redirect.serve())
@@ -52,6 +52,8 @@ def main():
     parser.add_argument("--reload", action="store_true", help="开发模式：后端 Python 修改后自动重启")
     parser.add_argument("--host", default=preflight.HOST,
                         help="监听地址：默认 127.0.0.1 只允许本机访问；0.0.0.0 允许局域网其他电脑访问")
+    parser.add_argument("--port", type=int, default=preflight.PORT,
+                        help="网页端口，默认 8000；同一台电脑再开一个后端（如测试副本）时换一个，如 8001。--https 时为跳转端口")
     parser.add_argument("--https", action="store_true",
                         help="用 HTTPS 提供网页（443 端口），8000 端口自动跳转；证书先用 scripts/make_cert.py 生成")
     args = parser.parse_args()
@@ -61,7 +63,7 @@ def main():
     os.environ["BANSHI_LOG_MODE"] = args.log_mode
     settings = Settings.load()
     # 启动前自检只在这里做一次；重载子进程不经过本入口。
-    problems, warnings = preflight.run(settings, args.host, args.https)
+    problems, warnings = preflight.run(settings, args.host, args.https, args.port)
     if problems:
         print("启动前自检未通过，已中止启动：\n\n" + "\n\n".join(problems), file=sys.stderr)
         sys.exit(1)
@@ -70,10 +72,10 @@ def main():
     if args.https:
         # 与 uvicorn.run 一致：Ctrl+C 退出时不打印 KeyboardInterrupt 堆栈。
         with contextlib.suppress(KeyboardInterrupt):
-            asyncio.run(serve_https(args.host, *preflight.cert_paths(settings.data_dir)))
+            asyncio.run(serve_https(args.host, args.port, *preflight.cert_paths(settings.data_dir)))
         return
     uvicorn.run(
-        "backend.app:create_app", factory=True, host=args.host, port=preflight.PORT,
+        "backend.app:create_app", factory=True, host=args.host, port=args.port,
         reload=args.reload, reload_dirs=[str(ROOT / "backend")] if args.reload else None,
     )
 
