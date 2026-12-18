@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from ..db import Document, Folder
+from ..indexing.kinds import KINDS, document_kind
 
 MAX_NAME = 100
 MAX_TITLE = 200
@@ -139,6 +140,19 @@ class Folders:
             document.title = title
             await session.commit()
             return title
+
+    async def set_kind(self, document_id, kind):
+        """改文件类型（决定切分规则）。返回实际类型是否改变：变了要重建这一份才按新规则切分。"""
+        if kind not in KINDS:
+            raise FolderError("文件类型不存在")
+        async with self.upload_lock, self.db.sessions() as session:
+            document = await session.get(Document, document_id)
+            if document is None:
+                raise LookupError("制度不存在")
+            changed = document_kind(document.kind, document.filename) != kind
+            document.kind = kind
+            await session.commit()
+            return changed
 
     @staticmethod
     async def ensure_path(session, parent_id, names):

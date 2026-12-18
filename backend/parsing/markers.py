@@ -35,6 +35,18 @@ def heading_level(text):
     return None
 
 
+def question_heading_level(text):
+    """手册问答体的编号问句小标题，如“（二）公务卡的使用范围是什么？”：整行只有一个问句，答案在后面的段落。
+
+    只用于手册指南类文件；正式制度里带问号的编号行仍按正文处理。"""
+    if len(text) <= 80 and text.endswith(("？", "?")) and not re.search(r"[。！？?；;：:]", text[:-1]):
+        if re.match(r"^[一二三四五六七八九十]+、", text):
+            return 3
+        if re.match(r"^[（(][一二三四五六七八九十]+[）)]", text):
+            return 4
+    return None
+
+
 CHINESE_DIGITS = "零一二三四五六七八九"
 # 分点编号，按层级从高到低；层级越小越靠外。
 ITEM_MARKERS = (

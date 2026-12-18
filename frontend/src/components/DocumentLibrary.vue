@@ -3,7 +3,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Document as DocumentIcon, FolderAdd, Search, Select, TopRight, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, type Document, type Folder } from '../api'
+import { api, DOCUMENT_KINDS, type Document, type DocumentKind, type Folder } from '../api'
 import { day } from '../experience'
 import { docTip, suggestTitle } from '../documentTitle'
 import { guard, showError } from '../feedback'
@@ -221,6 +221,31 @@ async function saveTitle() {
   finally { savingTitle.value = false }
 }
 
+/** 高级管理员改文件类型：类型变了后台按新类型重建这一份，进度和上传一起显示。 */
+const kindEditing = ref<Document | null>(null)
+const newKind = ref<DocumentKind>('regulation')
+const savingKind = ref(false)
+function startKind() {
+  if (!opened.value) return
+  kindEditing.value = opened.value
+  newKind.value = opened.value.kind
+}
+async function saveKind() {
+  const doc = kindEditing.value
+  if (!doc) return
+  savingKind.value = true
+  try {
+    const { kind, batch } = await api<{ kind: DocumentKind; batch: Batch | null }>(
+      `/documents/${doc.id}/kind`, { method: 'PUT', body: JSON.stringify({ kind: newKind.value }) })
+    if (opened.value?.id === doc.id) opened.value = { ...opened.value, kind }
+    kindEditing.value = null
+    if (batch) uploader.value?.track(batch)
+    await library.load()
+    ElMessage.success(batch ? '类型已修改，正在按新类型重建这一份的索引' : '类型没有变化')
+  } catch (error) { showError(error) }
+  finally { savingKind.value = false }
+}
+
 onMounted(() => guard(() => library.load()))
 </script>
 
@@ -301,10 +326,11 @@ onMounted(() => guard(() => library.load()))
           <span class="kind-tag document">制度</span>
           <div class="pane-title">
             <h2 :title="opened?.title">{{ opened?.title || '制度原文' }}</h2>
-            <p v-if="opened">{{ opened.folder_id ? library.paths.get(opened.folder_id) + ' · ' : '' }}{{ opened.filename }} · {{ opened.page_count }} 页 · {{ opened.chunk_count }} 个检索片段 · {{ day(opened.created_at) }} 上传</p>
+            <p v-if="opened">{{ opened.folder_id ? library.paths.get(opened.folder_id) + ' · ' : '' }}{{ opened.filename }} · {{ DOCUMENT_KINDS[opened.kind] }} · {{ opened.page_count }} 页 · {{ opened.chunk_count }} 个检索片段 · {{ day(opened.created_at) }} 上传</p>
           </div>
           <a class="el-button el-button--small" :href="fileUrl" target="_blank" rel="noopener noreferrer"><el-icon><TopRight /></el-icon><span>新窗口打开</span></a>
           <el-button v-if="auth.isStaff" size="small" :disabled="!opened" @click="startRename">改显示名</el-button>
+          <el-button v-if="auth.isSuper" size="small" :disabled="!opened" @click="startKind">文件类型</el-button>
           <el-button v-if="auth.isStaff" size="small" :disabled="!opened" @click="startMove('document')">移动</el-button>
           <el-button v-if="auth.isStaff" size="small" type="danger" plain :disabled="!opened" @click="deleteTarget = { document_ids: [id], folder_ids: [] }">删除</el-button>
           <ReviewToggle v-if="auth.isStaff" :id="id" @open="docId => emit('select', docId)" />
@@ -327,6 +353,18 @@ onMounted(() => guard(() => library.load()))
       </template>
     </el-dialog>
     <DeleteDialog v-if="auth.isStaff" :target="deleteTarget" @close="deleteTarget = null" @deleted="deleted" />
+    <el-dialog :model-value="!!kindEditing" title="文件类型" width="min(480px, 92vw)" @update:model-value="kindEditing = null">
+      <el-radio-group v-model="newKind">
+        <el-radio v-for="(label, value) in DOCUMENT_KINDS" :key="value" :value="value">{{ label }}</el-radio>
+      </el-radio-group>
+      <p class="rename-note">不同类型按各自的规则切分：正式制度按公文格式；手册指南另把“（二）……？”这类编号问句和下面的答案合成一段。</p>
+      <p class="rename-note">上传时按原始文件名自动判断（含“手册”“指南”“常见问题”“问答”的算手册指南）。改了类型会在后台重建这一份的索引。</p>
+      <template #footer>
+        <el-button @click="kindEditing = null">取消</el-button>
+        <el-button type="primary" :loading="savingKind" @click="saveKind">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog :model-value="!!moving" :title="`移动${moving?.name}`" width="min(420px, 92vw)" @update:model-value="moving = null">
       <el-tree-select v-model="moveTarget" :data="folderOptions" check-strictly default-expand-all :render-after-expand="false" style="width: 100%" />
       <template #footer>
